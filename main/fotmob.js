@@ -173,13 +173,10 @@ async function competitionFixtures(id, name, daysBack, daysForward) {
         awayScore,
         start,
         status: statusOf(m.status),
-        // Neither available from this list endpoint — clock is filled in
+        // Not available from this list endpoint — clock is filled in
         // separately, only for matches actually in progress (see
-        // `matchStatus` below); venue would need the same per-match
-        // `matchDetails` call again for a much less useful payoff, so it
-        // stays omitted (renderer already handles a missing venue gracefully).
+        // `matchStatus` below).
         clock: null,
-        venue: null,
       };
     })
     .filter((f) => Number.isFinite(f.start) && f.start >= from && f.start <= to);
@@ -221,15 +218,25 @@ async function matchStatus(matchId) {
  * checklist existed). One competition failing doesn't sink the rest.
  */
 async function fixtures(daysBack, daysForward, onProgress = () => {}, disabledIds = []) {
+  const enabled = COMPETITIONS.filter((c) => !disabledIds.includes(c.id));
   const all = [];
-  for (const c of COMPETITIONS) {
-    if (disabledIds.includes(c.id)) continue;
-    onProgress(`Расписание: ${c.name}`);
-    try {
-      all.push(...(await competitionFixtures(c.id, c.name, daysBack, daysForward)));
-    } catch (err) {
-      onProgress(`${c.name}: ${err.message}`);
-    }
+  // Пачками, как и остальные залпы к этому хосту (см. BATCH_SIZE в net.js):
+  // по одному сорок турниров были самой долгой частью синка. Порядок прежний —
+  // Promise.all хранит порядок входа, пачки идут по порядку COMPETITIONS.
+  // Прогресс — счётчиком, а не именами: восемь названий турниров в строку
+  // статуса не помещаются, и часть имён в списке к тому же повторяется.
+  for (let i = 0; i < enabled.length; i += BATCH_SIZE) {
+    const batch = enabled.slice(i, i + BATCH_SIZE);
+    onProgress(`Расписание: ${i + batch.length} из ${enabled.length}`);
+    const lists = await Promise.all(batch.map(async (c) => {
+      try {
+        return await competitionFixtures(c.id, c.name, daysBack, daysForward);
+      } catch (err) {
+        onProgress(`${c.name}: ${err.message}`);
+        return []; // один отвалившийся турнир не топит остальные
+      }
+    }));
+    for (const list of lists) all.push(...list);
   }
 
   const live = all.filter((f) => f.status === 'inprogress');

@@ -1,7 +1,6 @@
 'use strict';
 const store = require('./store');
 const epgIndex = require('./epg/index');
-const feed = require('./epg/feed');
 const link = require('./link');
 const teams = require('./teams');
 const broadcasters = require('./broadcasters');
@@ -39,18 +38,22 @@ async function run(input, onProgress = () => {}) {
   const { epgUrl, cacheRoot, channels, fixtures, cachedLinks, stationsByCountry, aliases } = input;
   store.setRoot(cacheRoot);
 
-  const { rows, stats: epgStats } = await epgIndex.get(epgUrl, channels, onProgress);
+  const { rows, feedVersion, channelsKey, stats: epgStats } = await epgIndex.get(epgUrl, channels, onProgress);
 
   // Разобранный фид, в котором нет НИ ОДНОЙ передачи на каналах плейлиста, —
   // это почти наверняка чужой EPG: у него другая схема `tvg-id`. Молчать об
   // этом нельзя. Уже проходили: попался источник, покрывавший 24 канала из
   // четырёх тысяч, ни одна связь не нашлась, и снаружи это выглядело как
   // «EPG перестал работать», хотя сопоставление было исправно.
+  //
+  // Одной строки прогресса мало — её через миллисекунды затирает итог синка.
+  // Поэтому предупреждение едет ещё и в `stats`, а рендерер дописывает его к
+  // итоговой строке теми же словами.
+  let warning = null;
   if (!epgStats.total) {
-    onProgress('EPG разобран, но ни один канал плейлиста в нём не найден — похоже, фид не от этого плейлиста');
+    warning = 'в EPG нет ни одного канала плейлиста — похоже, фид не от этого плейлиста';
+    onProgress(warning);
   }
-  const feedVersion = feed.cachedVersion(epgUrl) ?? 'unknown';
-  const channelsKey = epgIndex.channelsKey(new Set(channels.map((c) => c.id).filter(Boolean)));
 
   // В память разворачивается только то, во что сопоставление заглянет: окна
   // ±90 минут вокруг свистков. Сам индекс при этом остаётся полным и потому
@@ -168,7 +171,7 @@ async function run(input, onProgress = () => {}) {
     // не выдав при этом ни единой ошибки.
     extraBroadcasts: claims,
     candidates,
-    stats: { epgProgrammes: epgStats.total, indexReused: epgStats.reused, matched, reusedLinks },
+    stats: { epgProgrammes: epgStats.total, indexReused: epgStats.reused, matched, reusedLinks, warning },
   };
 }
 

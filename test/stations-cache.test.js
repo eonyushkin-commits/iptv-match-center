@@ -11,18 +11,12 @@
 //
 // Отличить одно от другого можно только счётчиком ответивших стран, поэтому
 // collectStations его и возвращает.
-const { test, describe, beforeEach, after } = require('node:test');
+const { test, describe } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
-const store = require('../main/store');
 const broadcasters = require('../main/broadcasters');
-
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-stations-'));
-store.setRoot(tmp);
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'main', 'sync.js'), 'utf8');
 

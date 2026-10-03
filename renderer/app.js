@@ -4,7 +4,6 @@ const el = (id) => document.getElementById(id);
 
 let guide = null;
 let filter = 'all';
-let current = null; // { event, broadcast }
 
 const TIME = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const DAY = new Intl.DateTimeFormat('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -185,7 +184,6 @@ function matchCard(event) {
 async function play(event, broadcast) {
   const stream = broadcast?.streams[0];
   if (!stream) return;
-  current = { event, broadcast };
   showDiag(`Запускаю ${broadcast.name}…`);
   const res = await window.api.vlcPlay(stream.url);
   showDiag(res.ok ? '' : `Не удалось запустить VLC: ${res.error}`);
@@ -265,7 +263,10 @@ async function doFullSync() {
   el('status').textContent = `Обновлено ${TIME.format(new Date(guide.generatedAt))} · матчей ${s.events}`
     + ` · трансляций ${s.broadcasts}`
     + (s.indexReused ? ' · EPG из индекса' : ' · EPG разобран заново')
-    + (s.reusedLinks ? ` · связей переиспользовано ${s.reusedLinks}` : '');
+    + (s.reusedLinks ? ` · связей переиспользовано ${s.reusedLinks}` : '')
+    // Строку прогресса с предупреждением этапа эта итоговая затирает через
+    // миллисекунды — поэтому оно приезжает в stats и повторяется здесь.
+    + (s.warning ? ` · ${s.warning}` : '');
   render();
   list.scrollTop = scrollTop;
 }
@@ -405,9 +406,12 @@ el('settingsSave').addEventListener('click', async () => {
 });
 
 (async () => {
+  // Сперва сетка с диска, потом плейлист: он бывает ссылкой, и ждать сети,
+  // чтобы показать уже лежащие на диске карточки, незачем.
+  guide = await window.api.cachedGuide();
+  render();
   const pl = await window.api.playlistStatus();
   playlistReady = pl.exists;
-  guide = await window.api.cachedGuide();
 
   if (!pl.exists) {
     el('status').textContent = pl.path
@@ -418,6 +422,5 @@ el('settingsSave').addEventListener('click', async () => {
   } else {
     el('status').textContent = `Каналов в плейлисте ${pl.count} — нажмите «Обновить»`;
   }
-  render();
   if (pl.exists) doFullSync();
 })();

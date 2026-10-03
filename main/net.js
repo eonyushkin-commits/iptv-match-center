@@ -42,10 +42,10 @@ function pickFetch() {
  * GET + JSON. `label` попадает в текст ошибки — по нему в строке прогресса
  * видно, какой именно турнир или страна отвалились.
  */
-async function fetchJson(url, label, timeoutMs = TIMEOUT_MS) {
+async function fetchJson(url, label) {
   const res = await pickFetch()(url, {
     headers: { 'User-Agent': UA, Accept: 'application/json', Referer: 'https://www.fotmob.com/' },
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} ${label}`);
   return res.json();

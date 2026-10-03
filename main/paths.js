@@ -2,6 +2,7 @@
 const { app } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { isUrl } = require('./playlist');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -27,12 +28,11 @@ function ensureConfig() {
     fs.mkdirSync(dataDir, { recursive: true });
     fs.copyFileSync(bundledConfig, configPath);
   }
-  return configPath;
 }
 
 function resolvePlaylist(p) {
   if (!p) return null;
-  if (/^https?:\/\//i.test(p)) return p;
+  if (isUrl(p)) return p;
   return path.isAbsolute(p) ? p : path.join(dataDir, p);
 }
 

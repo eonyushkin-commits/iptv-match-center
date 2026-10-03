@@ -20,12 +20,12 @@ function slot(title, offsetMin = 0, channelId = 'ch1') {
   return [{ channelId, title, start, stop: start + 120 * 60000 }];
 }
 
-function match(home, away, homeShort, awayShort, programmes) {
+function match(home, away, homeShort, awayShort, programmes, candidates) {
   const fixture = { id: 'f1', home, away, homeShort, awayShort, start: KICKOFF };
   return link.fromEpg(programmes, fixture, {
     home: teams.formsFor(ALIASES, home, homeShort),
     away: teams.formsFor(ALIASES, away, awayShort),
-  });
+  }, candidates);
 }
 
 const finds = (home, away, hs, as, title, offsetMin = 0) =>
@@ -183,11 +183,7 @@ describe('происхождение связи сохраняется', () => {
 
   test('нечёткое попадание предлагается в словарь, а не применяется молча', () => {
     const candidates = new Map();
-    const fixture = { id: 'f1', home: 'Juventus', away: 'Milan', homeShort: 'Juventus', awayShort: 'Milan', start: KICKOFF };
-    link.fromEpg(slot('⋗ Футбол. Италия. Ювентус – Милан'), fixture, {
-      home: teams.formsFor(ALIASES, 'Juventus', 'Juventus'),
-      away: teams.formsFor(ALIASES, 'Milan', 'Milan'),
-    }, candidates);
+    match('Juventus', 'Milan', 'Juventus', 'Milan', slot('⋗ Футбол. Италия. Ювентус – Милан'), candidates);
     assert.ok(candidates.has('Juventus'), 'кандидат обязан попасть в предложения');
     assert.ok([...candidates.get('Juventus')].includes('yuventus'));
   });

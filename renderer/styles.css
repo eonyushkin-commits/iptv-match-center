@@ -205,6 +205,7 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
 /* Происхождение связи видно прямо на чипе — ЦВЕТОМ:
@@ -244,9 +245,6 @@ html, body {
 /* Подсветка под курсором усиливает СВОЙ цвет, а не подменяет его общим: цвет
    здесь несёт смысл, и терять его при наведении нельзя. `:focus-visible`
    рядом — чипы это кнопки, и с клавиатуры по ним тоже ходят. */
-.chip {
-  transition: background-color 0.12s ease, border-color 0.12s ease;
-}
 .chip.is-confirmed:hover,
 .chip.is-confirmed:focus-visible {
   border-color: var(--ok);

@@ -94,7 +94,6 @@ function parseText(text) {
       pending = {
         id: a['tvg-id'] || null,
         name,
-        logo: a['tvg-logo'] || null,
         quality: quality(name),
         // group-title is the standard place most providers put this; the
         // current one instead uses a separate #EXTGRP line below, which —
@@ -153,4 +152,4 @@ async function load(source) {
   return parseText(fs.readFileSync(source, 'utf8'));
 }
 
-module.exports = { load, parseText, isUrl };
+module.exports = { load, isUrl };

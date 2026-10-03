@@ -11,7 +11,6 @@ const fotmob = require('./fotmob');
 const { autoUpdater } = require('electron-updater');
 
 let win = null;
-let channelsCache = null;
 const vlc = player.createPlayer();
 
 const GUIDE_WIDTH = 440;
@@ -27,14 +26,20 @@ const GUIDE_WIDTH = 440;
 // матч, а всё важное уже на диске и пишется атомарно.
 function reportInternal(kind, err) {
   console.error(`${kind}:`, err);
-  // В try обязательно: у закрытого окна `send()` бросает «Object has been
-  // destroyed», а бросок ИЗ обработчика необработанных исключений — это уже
-  // ровно то окно с ошибкой, ради которого всё затевалось.
+  // Текст собирается тоже под try: у причины отказа может не быть ни
+  // `message`, ни приведения к строке, а бросок ИЗ обработчика необработанных
+  // исключений — это уже ровно то окно с ошибкой, ради которого всё затевалось.
   try {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('sync:progress', { text: `Внутренняя ошибка: ${err?.message || err}` });
-    }
-  } catch { /* окна нет — остаётся только console выше */ }
+    sendToWindow('sync:progress', { text: `Внутренняя ошибка: ${err?.message || err}` });
+  } catch { /* остаётся только console выше */ }
+}
+
+// Единственная дорога в рендерер. В try обязательно: у закрытого окна `send()`
+// бросает «Object has been destroyed».
+function sendToWindow(channel, payload) {
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  } catch { /* окна уже нет — слать некуда */ }
 }
 process.on('uncaughtException', (err) => reportInternal('uncaught exception', err));
 process.on('unhandledRejection', (reason) => reportInternal('unhandled rejection', reason));
@@ -42,20 +47,6 @@ process.on('unhandledRejection', (reason) => reportInternal('unhandled rejection
 function config() {
   const raw = store.readJson(paths.configPath, {});
   return { ...raw, playlistPath: paths.resolvePlaylist(raw.playlistPath) };
-}
-
-function saveConfig(patch) {
-  const raw = store.readJson(paths.configPath, {});
-  store.writeJson(paths.configPath, { ...raw, ...patch });
-  channelsCache = null;
-}
-
-async function channels() {
-  if (!channelsCache) {
-    const p = config().playlistPath;
-    channelsCache = p ? (await playlist.load(p)).channels : [];
-  }
-  return channelsCache;
 }
 
 function createWindow() {
@@ -97,17 +88,20 @@ function checkForUpdates() {
 
 // Шлём в рендерер только когда файл уже скачан целиком: промежуточные
 // состояния «ищу»/«качаю» — лишний шум, кнопка нужна одна.
-autoUpdater.on('update-downloaded', (info) => {
-  try {
-    if (win && !win.isDestroyed()) win.webContents.send('update:ready', { version: info.version });
-  } catch { /* окна уже нет */ }
-});
+autoUpdater.on('update-downloaded', (info) => sendToWindow('update:ready', { version: info.version }));
 
 // Второй экземпляр не поднимаем, а показываем уже открытое окно.
 //
 // Это не про удобство, а про сохранность данных: обе копии пишут в ОДНУ папку
 // в %APPDATA% — сетку, индекс EPG, кэши, — и их записи затирали бы друг
 // друга. Ярлык нажать дважды легко, а последствия были бы невидимыми.
+//
+// `app.quit()` до готовности приложения НЕ отменяет событие `ready`: выход
+// откладывается до запуска цикла сообщений, а `whenReady()` успевает
+// сработать (проверено живьём на Electron 31). Поэтому запуск подписывается
+// на готовность только в ветке с замком: иначе вторая копия успевала бы
+// тронуть конфиг, создать окно и начать проверку обновлений — ровно то, от
+// чего замок и должен защищать.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -116,9 +110,10 @@ if (!app.requestSingleInstanceLock()) {
     if (win.isMinimized()) win.restore();
     win.focus();
   });
+  app.whenReady().then(start);
 }
 
-app.whenReady().then(() => {
+function start() {
   // Окно должно появиться при любом исходе подготовки. Без этого try падение
   // любой из двух строк ниже (нет места, права на %APPDATA%, шаблон конфига
   // не попал в сборку) оставляло бы приложение НЕВИДИМЫМ висящим процессом:
@@ -135,7 +130,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
-});
+}
 
 app.on('window-all-closed', () => {
   vlc.stop();
@@ -168,22 +163,13 @@ function vlcTargetBounds() {
   };
 }
 
-/** Сетка с диска. Чужую версию формата считаем отсутствием кэша: приложение
- * носит то же имя, что и 1.4.8, значит читает ту же папку в %APPDATA% и
- * наткнётся на его guide.json, где у трансляции нет ни `sources`, ни `epg`.
- * Мигрировать незачем — полный синк идёт при каждом запуске. */
-function cachedGuide() {
-  const guide = store.readJson(path.join(store.root, 'guide.json'), null);
-  return guide?.v === sync.GUIDE_FORMAT && Array.isArray(guide.events) ? guide : null;
-}
-
-ipcMain.handle('guide:cached', () => cachedGuide());
+ipcMain.handle('guide:cached', () => sync.cached());
 
 ipcMain.handle('playlist:status', async () => {
   const p = config().playlistPath;
   if (!p) return { path: null, exists: false, count: 0 };
   try {
-    return { path: p, exists: true, count: (await channels()).length };
+    return { path: p, exists: true, count: (await playlist.load(p)).channels.length };
   } catch (err) {
     return { path: p, exists: false, count: 0, error: err.message };
   }
@@ -197,20 +183,15 @@ ipcMain.handle('guide:sync', async () => {
   if (!playlist.isUrl(cfg.playlistPath) && !fs.existsSync(cfg.playlistPath)) {
     return { ok: false, error: 'Файл плейлиста не найден. Нажмите «Настройки» и проверьте путь' };
   }
-  const send = (text) => {
-    try {
-      if (win && !win.isDestroyed()) win.webContents.send('sync:progress', { text });
-    } catch { /* окно закрыли посреди синка */ }
-  };
   try {
-    return { ok: true, guide: await sync.run(cfg, send) };
+    return { ok: true, guide: await sync.run(cfg, (text) => sendToWindow('sync:progress', { text })) };
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
 
 ipcMain.handle('guide:refreshScores', async () => {
-  const guide = cachedGuide();
+  const guide = sync.cached();
   if (!guide) return { ok: true, guide: null };
   try {
     return { ok: true, guide: await sync.refreshScores(guide) };
@@ -223,23 +204,17 @@ ipcMain.handle('guide:refreshScores', async () => {
 
 // Диалоги выбора файла — без побочных эффектов: просто возвращают путь.
 // Сохранение всегда идёт одной точкой, через settings:save.
-ipcMain.handle('playlist:choose', async () => {
+async function chooseFile(title, name, extensions) {
   const res = await dialog.showOpenDialog(win, {
-    title: 'Выберите файл плейлиста',
-    filters: [{ name: 'Плейлист', extensions: ['m3u', 'm3u8'] }],
+    title,
+    filters: [{ name, extensions }],
     properties: ['openFile'],
   });
   return res.canceled ? null : (res.filePaths[0] || null);
-});
+}
 
-ipcMain.handle('vlc:choose', async () => {
-  const res = await dialog.showOpenDialog(win, {
-    title: 'Выберите vlc.exe',
-    filters: [{ name: 'VLC', extensions: ['exe'] }],
-    properties: ['openFile'],
-  });
-  return res.canceled ? null : (res.filePaths[0] || null);
-});
+ipcMain.handle('playlist:choose', () => chooseFile('Выберите файл плейлиста', 'Плейлист', ['m3u', 'm3u8']));
+ipcMain.handle('vlc:choose', () => chooseFile('Выберите vlc.exe', 'VLC', ['exe']));
 
 ipcMain.handle('settings:get', () => {
   const raw = store.readJson(paths.configPath, {});
@@ -271,7 +246,8 @@ ipcMain.handle('settings:save', async (_e, { playlistPath, epgUrl, vlcPath, disa
     return { ok: false, error: err.message };
   }
 
-  saveConfig({
+  store.writeJson(paths.configPath, {
+    ...store.readJson(paths.configPath, {}),
     playlistPath: p,
     epgUrl: (epgUrl || '').trim() || undefined,
     vlcPath: vp || undefined,
@@ -279,7 +255,6 @@ ipcMain.handle('settings:save', async (_e, { playlistPath, epgUrl, vlcPath, disa
       ? disabledCompetitions
       : undefined,
   });
-  channelsCache = loaded.channels; // уже загружено — не перечитывать следом
   return { ok: true, count: loaded.channels.length };
 });
 

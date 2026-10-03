@@ -8,6 +8,22 @@ let root = path.join(__dirname, '..', 'data');
 function setRoot(dir) {
   root = dir;
   fs.mkdirSync(root, { recursive: true });
+  sweepTmp();
+}
+
+// Временные файлы, осиротевшие при гибели процесса посреди записи: `catch` в
+// writeJson ловит ошибку, но не закрытие приложения во время синка. В имени
+// номер процесса, поэтому следующая запись такой файл не затрёт, а у индекса
+// EPG это десятки мегабайт. Час — заведомо больше любой живой записи, так что
+// файл соседнего процесса, который пишет прямо сейчас, не пострадает.
+function sweepTmp() {
+  for (const name of fs.readdirSync(root)) {
+    if (!/\.\d+\.tmp$/.test(name)) continue;
+    const p = path.join(root, name);
+    try {
+      if (Date.now() - fs.statSync(p).mtimeMs >= 3600 * 1000) fs.unlinkSync(p);
+    } catch { /* исчез сам или занят — не наша забота */ }
+  }
 }
 
 function readJson(p, fallback) {
@@ -33,8 +49,17 @@ function writeJson(p, value, { pretty = true } = {}) {
   // Отступы — для файлов, которые человек открывает и правит (конфиг, словарь
   // команд). Индекс EPG человек не читает, а весит он десятки мегабайт: там
   // отступы это лишние секунды на сериализацию и лишние мегабайты на диске.
-  fs.writeFileSync(tmp, JSON.stringify(value, null, pretty ? 2 : 0));
-  fs.renameSync(tmp, p);
+  //
+  // Неудавшаяся запись убирает за собой. С общим именем брошенный временный
+  // файл затирался следующей записью; с номером процесса он уникален и лежал
+  // бы вечно — а у индекса EPG это десятки мегабайт на каждый сбой.
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, pretty ? 2 : 0));
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* его и не было */ }
+    throw err;
+  }
 }
 
 module.exports = { setRoot, readJson, writeJson, get root() { return root; } };

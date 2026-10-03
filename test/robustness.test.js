@@ -62,6 +62,31 @@ describe('атомарная запись не сталкивается межд
     assert.deepStrictEqual(store.readJson(p, null), { x: 1 });
   });
 
+  test('неудавшаяся запись не оставляет временного файла', () => {
+    store.setRoot(tmp);
+    // Цель — каталог: переименование поверх него не удаётся.
+    const p = path.join(tmp, 'dir.json');
+    fs.mkdirSync(p);
+    assert.throws(() => store.writeJson(p, { x: 1 }));
+    const left = fs.readdirSync(tmp).filter((n) => n.includes('.tmp'));
+    assert.deepStrictEqual(left, [], `остался мусор: ${left}`);
+  });
+
+  test('осиротевший временный файл убирается, свежий чужой — нет', () => {
+    // Процесс, убитый посреди записи, за собой не уберёт: его файл с чужим
+    // номером процесса остаётся, и следующая запись его не затрёт.
+    const orphan = path.join(tmp, 'epg-index-abc.json.111.tmp');
+    const busy = path.join(tmp, 'guide.json.222.tmp');
+    fs.writeFileSync(orphan, 'x');
+    fs.writeFileSync(busy, 'x');
+    const old = new Date(Date.now() - 2 * 3600 * 1000);
+    fs.utimesSync(orphan, old, old);
+    store.setRoot(tmp);
+    assert.ok(!fs.existsSync(orphan), 'старый временный файл должен быть убран');
+    assert.ok(fs.existsSync(busy), 'свежий может принадлежать соседнему процессу');
+    fs.unlinkSync(busy);
+  });
+
   test('перезапись существующего файла работает', () => {
     store.setRoot(tmp);
     const p = path.join(tmp, 'b.json');

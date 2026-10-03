@@ -1,7 +1,6 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const store = require('../store');
 const feed = require('./feed');
 
@@ -106,7 +105,7 @@ function build(xmlSource, channelIds) {
     // даёт, поэтому null допустим.
     const stop = parseTime(attr(attrs, 'stop'));
 
-    rows.push([channelId, start, stop ?? null, title]);
+    rows.push([channelId, start, stop, title]);
   }
 
   rows.sort((a, b) => a[1] - b[1]);
@@ -117,8 +116,7 @@ function build(xmlSource, channelIds) {
 // Хранение и обращение
 // ---------------------------------------------------------------------------
 
-const key = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
-const indexPath = (url) => path.join(store.root, `epg-index-${key(url)}.json`);
+const indexPath = (url) => path.join(store.root, `epg-index-${feed.key(url)}.json`);
 
 /**
  * Выбрасывает индексы, оставшиеся от чужих фидов.
@@ -145,14 +143,14 @@ function pruneIndexes(keep) {
     if (p === keep) continue;
     // Фид с тем же отпечатком ещё жив — значит источник просто не выбран
     // сейчас, но к нему могут вернуться; индекс оставляем.
-    if (fs.existsSync(path.join(store.root, `epg-${m[1]}.xml.gz`))) continue;
+    if (fs.existsSync(feed.pathForKey(m[1]))) continue;
     try { fs.unlinkSync(p); } catch { /* исчез сам или занят — не наша забота */ }
   }
 }
 
 /** Отпечаток набора каналов: сменился плейлист — индекс надо строить заново,
  * потому что отбор передач шёл именно по нему. */
-const channelsKey = (channelIds) => key([...channelIds].sort().join('\n'));
+const channelsKey = (channelIds) => feed.key([...channelIds].sort().join('\n'));
 
 /**
  * Индекс для этого фида: с диска, если он всё ещё описывает тот же фид и тот
@@ -164,8 +162,10 @@ const channelsKey = (channelIds) => key([...channelIds].sort().join('\n'));
  * одного и того же результата. Столько работы, что её пришлось уносить в
  * отдельный поток, чтобы не морозить окно.
  *
- * @returns { programmes, stats: { channels, total, reused } }
- *   programmes — [{ channelId, start, stop, title }], отсортированы по началу.
+ * @returns { rows, feedVersion, channelsKey, stats: { channels, total, reused } }
+ *   rows — компактные [channelId, start, stop, title], отсортированы по
+ *   началу. `feedVersion` и `channelsKey` — то, под чем этот индекс годен:
+ *   вызывающий сверяет с ними свои связи и сам заново их не выводит.
  */
 async function get(epgUrl, channels, onProgress = () => {}) {
   const ids = new Set(channels.map((c) => c.id).filter(Boolean));
@@ -181,7 +181,12 @@ async function get(epgUrl, channels, onProgress = () => {}) {
     const cached = store.readJson(file, null);
     if (cached && cached.v === FORMAT && cached.feedVersion === version && cached.channelsKey === chKey) {
       onProgress('Беру разобранный EPG из индекса…');
-      return { rows: cached.rows, stats: { channels: cached.channels, total: cached.total, reused: true } };
+      return {
+        rows: cached.rows,
+        feedVersion: version,
+        channelsKey: chKey,
+        stats: { channels: cached.channels, total: cached.total, reused: true },
+      };
     }
   }
 
@@ -200,7 +205,12 @@ async function get(epgUrl, channels, onProgress = () => {}) {
     rows,
   }, { pretty: false });
 
-  return { rows, stats: { channels: channelCount, total, reused: false } };
+  return {
+    rows,
+    feedVersion: freshVersion,
+    channelsKey: chKey,
+    stats: { channels: channelCount, total, reused: false },
+  };
 }
 
 const inflate = (r) => ({ channelId: r[0], start: r[1], stop: r[2], title: r[3] });
@@ -239,7 +249,7 @@ function window(rows, kickoffs, halfWidth) {
   if (!kickoffs.length) return [];
   const out = [];
   for (const [lo, hi] of mergeWindows(kickoffs, halfWidth)) {
-    let i = firstAtOrAfterRow(rows, lo);
+    let i = firstAtOrAfter(rows, lo, (r) => r[1]);
     for (; i < rows.length && rows[i][1] <= hi; i++) out.push(inflate(rows[i]));
   }
   // Окна склеены и идут по возрастанию, так что порядок уже верный; сортировка
@@ -247,31 +257,21 @@ function window(rows, kickoffs, halfWidth) {
   return out;
 }
 
-function firstAtOrAfterRow(rows, ms) {
-  let lo = 0;
-  let hi = rows.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (rows[mid][1] < ms) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
 /** Индекс первой передачи, начинающейся не раньше `ms`. Список отсортирован,
- * так что окно вокруг свистка — это срез, а не проход с головы. */
-function firstAtOrAfter(programmes, ms) {
+ * так что окно вокруг свистка — это срез, а не проход с головы. `startOf`
+ * нужен компактным строкам индекса: у них начало лежит не в поле. */
+function firstAtOrAfter(programmes, ms, startOf = (p) => p.start) {
   let lo = 0;
   let hi = programmes.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (programmes[mid].start < ms) lo = mid + 1;
+    if (startOf(programmes[mid]) < ms) lo = mid + 1;
     else hi = mid;
   }
   return lo;
 }
 
 module.exports = {
-  build, get, window, mergeWindows, firstAtOrAfter, channelsKey,
-  indexPath, pruneIndexes, parseTime, attr, tag,
+  build, get, window, firstAtOrAfter, channelsKey,
+  indexPath, pruneIndexes, parseTime,
 };

@@ -127,11 +127,15 @@ function claimsFromStations(stationsByCountry, channels, fixtures) {
     const countryChannels = byCountry.get(country);
     if (!countryChannels) continue;
     const prepared = prepareChannels(countryChannels);
+    // Одна станция заявлена на десятки матчей — каналы под её имя ищем раз.
+    const idsByName = new Map();
     for (const [key, names] of perFixture) {
       const fid = realId.get(key);
       if (fid === undefined) continue;
       for (const name of names) {
-        for (const id of matchingIds(tokens(name), prepared)) {
+        let ids = idsByName.get(name);
+        if (!ids) idsByName.set(name, ids = matchingIds(tokens(name), prepared));
+        for (const id of ids) {
           if (!claims.has(fid)) claims.set(fid, new Map());
           claims.get(fid).set(id, { station: name, country });
         }

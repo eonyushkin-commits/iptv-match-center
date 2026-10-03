@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { tokens, similarity } = require('./normalize');
+const { tokens, similarityTokens } = require('./normalize');
 const { firstAtOrAfter } = require('./epg/index');
 
 /**
@@ -57,18 +57,35 @@ const CYRILLIC = /\p{Script=Cyrillic}/u;
  * между латинским заголовком и латинским же именем команды. */
 const foldDiacritics = (s) => s.normalize('NFD').replace(/\p{M}/gu, '');
 
-/** Классическое редакционное расстояние — строки короткие, сложнее не нужно. */
+/** Классическое редакционное расстояние. Две строки таблицы вместо всей:
+ * вызовов сотни тысяч на холодный синк, и матрица на каждый из них съедала
+ * пятую часть времени сопоставления. */
 function levenshtein(a, b) {
-  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
-  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  let prev = new Array(b.length + 1);
+  let cur = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
   for (let i = 1; i <= a.length; i++) {
+    cur[0] = i;
     for (let j = 1; j <= b.length; j++) {
-      dp[i][j] = a[i - 1] === b[j - 1]
-        ? dp[i - 1][j - 1]
-        : 1 + Math.min(dp[i - 1][j - 1], dp[i - 1][j], dp[i][j - 1]);
+      cur[j] = a[i - 1] === b[j - 1]
+        ? prev[j - 1]
+        : 1 + Math.min(prev[j - 1], prev[j], cur[j - 1]);
     }
+    [prev, cur] = [cur, prev];
   }
-  return dp[a.length][b.length];
+  return prev[b.length];
+}
+
+// Последняя ветка teamInTitle сравнивает токены, СКЛЕЕННЫЕ обратно в строку и
+// токенизированные повторно (а `tokens()` не идемпотентна, см. normalize.js),
+// — так было всегда, и результат обязан остаться тем же. Но левая сторона
+// зависит только от формы имени, правая только от передачи, а пар таких
+// десятки тысяч: повторный проход делаем один раз на объект.
+const retokenizedCache = new WeakMap();
+function retokenized(toks) {
+  let v = retokenizedCache.get(toks);
+  if (!v) retokenizedCache.set(toks, v = tokens([...toks].join(' ')));
+  return v;
 }
 
 // Короткие клубные аббревиатуры, общие у десятков клубов («Toronto FC», «New
@@ -160,7 +177,7 @@ function teamInTitle(meaningfulTokens, titleTokenSet, fullTokens, titleWasCyrill
     }
   }
 
-  if (similarity(fullTokens.join(' '), [...titleTokenSet].join(' ')) >= TEAM_THRESHOLD) {
+  if (similarityTokens(retokenized(fullTokens), retokenized(titleTokenSet)) >= TEAM_THRESHOLD) {
     return { exact: false, via: null };
   }
   return null;
@@ -187,8 +204,8 @@ const titleIsCyrillic = (p) => (p._cyr ??= CYRILLIC.test(p.title));
  * @param candidates Map, куда складываются нечёткие попадания (см. teams.js)
  */
 function fromEpg(programmes, fixture, forms, candidates = new Map()) {
-  const homeForms = forms.home.map((f) => ({ form: f, tokens: tokens(f) })).filter((f) => f.tokens.length);
-  const awayForms = forms.away.map((f) => ({ form: f, tokens: tokens(f) })).filter((f) => f.tokens.length);
+  const homeForms = forms.home.map((f) => ({ tokens: tokens(f) })).filter((f) => f.tokens.length);
+  const awayForms = forms.away.map((f) => ({ tokens: tokens(f) })).filter((f) => f.tokens.length);
   if (!homeForms.length || !awayForms.length) return [];
 
   // Пул соперника — из ВСЕХ его форм, чтобы слово, общее с любой из них,
@@ -261,13 +278,4 @@ const OTHER_SPORTS = /(?<!\p{L})(баскетбол|хоккей|теннис|в
 
 const isOtherSport = (title) => OTHER_SPORTS.test(title);
 
-module.exports = {
-  fromEpg,
-  isOtherSport,
-  meaningfulTeamTokens,
-  teamInTitle,
-  levenshtein,
-  matcherKey,
-  WINDOW_MS,
-  GENERIC_TEAM_TOKENS,
-};
+module.exports = { fromEpg, isOtherSport, matcherKey, WINDOW_MS };

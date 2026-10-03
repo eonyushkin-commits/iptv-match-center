@@ -106,7 +106,7 @@ function createPlayer(deps = {}) {
     return next;
   }
 
-  async function playOne(vlcPath, url, { bounds, userAgent } = {}) {
+  async function playOne(vlcPath, url, { bounds, userAgent }) {
     if (current) {
       const emptied = await control(current.port, current.password, { command: 'pl_empty' });
       if (emptied && await control(current.port, current.password, { command: 'in_play', input: url })) return;
@@ -228,4 +228,4 @@ function createPlayer(deps = {}) {
   return { play, stop, isRunning: () => current !== null };
 }
 
-module.exports = { createPlayer, findVlcPath, freePort, httpControl };
+module.exports = { createPlayer, findVlcPath };

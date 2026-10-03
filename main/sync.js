@@ -37,6 +37,13 @@ const linksPath = () => path.join(store.root, 'links.json');
 const stationsPath = () => path.join(store.root, 'stations.json');
 const guidePath = () => path.join(store.root, 'guide.json');
 
+/** Сетка с диска; чужая версия формата — то же, что отсутствие кэша (см.
+ * GUIDE_FORMAT). Мигрировать незачем: полный синк идёт при каждом запуске. */
+function cached() {
+  const guide = store.readJson(guidePath(), null);
+  return guide?.v === GUIDE_FORMAT && Array.isArray(guide.events) ? guide : null;
+}
+
 /**
  * Тяжёлый этап в рабочем потоке.
  *
@@ -170,7 +177,6 @@ async function run(config, onProgress = () => {}) {
   }
   for (const list of byTvgId.values()) list.sort((x, y) => y.quality - x.quality);
 
-  let broadcastCount = 0;
   const events = [];
   for (const f of fixtures) {
     const epgLinks = links[String(f.id)]?.epg || [];
@@ -199,11 +205,9 @@ async function run(config, onProgress = () => {}) {
 
     const broadcasts = [...merged.values()].map((b) => {
       const streams = byTvgId.get(b.channelId) || [];
-      broadcastCount++;
       return {
         ...b,
         name: streams[0]?.name || b.channelId,
-        country: streams[0]?.country || null,
         streams: streams.map((s) => ({ name: s.name, url: s.url })),
       };
     });
@@ -239,13 +243,14 @@ async function run(config, onProgress = () => {}) {
   const guide = {
     v: GUIDE_FORMAT,
     generatedAt: Date.now(),
-    channelCount: channels.length,
-    stats: { fixtures: fixtures.length, events: events.length, broadcasts: broadcastCount, ...stageStats },
+    stats: { fixtures: fixtures.length, events: events.length, broadcasts: countBroadcasts(events), ...stageStats },
     events,
   };
   store.writeJson(guidePath(), guide);
   return guide;
 }
+
+const countBroadcasts = (events) => events.reduce((n, e) => n + e.broadcasts.length, 0);
 
 /**
  * Дешёвый спутник run(): освежает счёт, статус и минуту у матчей, которые уже
@@ -273,9 +278,9 @@ async function refreshScores(guide) {
   // матч уходит сразу, а не висит до следующего полного синка.
   guide.events = guide.events.filter((e) => e.status !== 'finished');
   guide.stats.events = guide.events.length;
-  guide.stats.broadcasts = guide.events.reduce((n, e) => n + e.broadcasts.length, 0);
+  guide.stats.broadcasts = countBroadcasts(guide.events);
   store.writeJson(guidePath(), guide);
   return guide;
 }
 
-module.exports = { run, refreshScores, guidePath, linksPath, stationsPath, GUIDE_FORMAT };
+module.exports = { run, refreshScores, cached };

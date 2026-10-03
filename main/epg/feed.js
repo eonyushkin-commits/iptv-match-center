@@ -11,10 +11,12 @@ const TTL_MS = 6 * 3600 * 1000;
 // EPG-провайдера в пределах TTL молча отдавала бы прежний фид — тот же файл,
 // формально свежий, но с чужой схемой channel id, и сетка оказывалась пустой
 // без единой ошибки. Ловилось живьём на смене провайдера.
-function cachePath(url) {
-  const hash = crypto.createHash('sha1').update(url).digest('hex').slice(0, 16);
-  return path.join(store.root, `epg-${hash}.xml.gz`);
-}
+//
+// Отпечаток и имя файла по нему отдаются наружу: индекс (index.js) называет
+// свой файл тем же отпечатком и по нему же проверяет, жив ли ещё его фид.
+const key = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
+const pathForKey = (k) => path.join(store.root, `epg-${k}.xml.gz`);
+const cachePath = (url) => pathForKey(key(url));
 
 /** Достаёт байты первого обычного файла из tar: у части провайдеров фид —
  * это gzip-сжатый tar с одним XML внутри, а не gzip-сжатый XML. Библиотека
@@ -61,15 +63,15 @@ async function unpack(gz) {
 const STALL_MS = 45000;
 
 /** @returns Buffer */
-async function fetchWithStallTimeout(url, stallMs = STALL_MS) {
+async function fetchWithStallTimeout(url) {
   // Свой контроллер, а не AbortSignal.timeout: тот остаётся активным на всё
   // время чтения тела, то есть снова превращается в таймаут на всю закачку.
   // В предыдущем проекте первая версия этой функции падала ровно так, и это
   // поймал тест, а не живой прогон.
   const controller = new AbortController();
   const headerTimer = setTimeout(
-    () => controller.abort(new Error(`EPG-фид не отвечает ${Math.round(stallMs / 1000)} с: ${url}`)),
-    stallMs,
+    () => controller.abort(new Error(`EPG-фид не отвечает ${STALL_MS / 1000} с: ${url}`)),
+    STALL_MS,
   );
   let res;
   try {
@@ -85,7 +87,7 @@ async function fetchWithStallTimeout(url, stallMs = STALL_MS) {
     for (;;) {
       let timer;
       const stalled = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`EPG-фид молчит дольше ${Math.round(stallMs / 1000)} с: ${url}`)), stallMs);
+        timer = setTimeout(() => reject(new Error(`EPG-фид молчит дольше ${STALL_MS / 1000} с: ${url}`)), STALL_MS);
       });
       const { done, value } = await Promise.race([reader.read(), stalled])
         .finally(() => clearTimeout(timer));
@@ -126,7 +128,7 @@ function pruneCache(keep) {
  * то есть шесть раз подряд в течение одного TTL, ради ровно одного и того же
  * результата.
  *
- * @returns { xml: Buffer, version: string, fromCache: boolean }
+ * @returns { xml: Buffer, version: string }
  */
 async function load(url) {
   const file = cachePath(url);
@@ -135,17 +137,15 @@ async function load(url) {
   // ближайшего обновления.
   pruneCache(file);
 
-  if (fs.existsSync(file)) {
-    const stat = fs.statSync(file);
-    if (Date.now() - stat.mtimeMs < TTL_MS) {
-      try {
-        return { xml: await unpack(fs.readFileSync(file)), version: String(stat.mtimeMs), fromCache: true };
-      } catch {
-        // Битый файл (оборвалась запись, кончилось место) держал бы синк
-        // мёртвым все шесть часов TTL: mtime свежий, перекачки не будет, а
-        // распаковка падает на каждом заходе. Выкидываем и качаем заново.
-        try { fs.unlinkSync(file); } catch { /* уже нет */ }
-      }
+  const version = cachedVersion(url);
+  if (version) {
+    try {
+      return { xml: await unpack(fs.readFileSync(file)), version };
+    } catch {
+      // Битый файл (оборвалась запись, кончилось место) держал бы синк
+      // мёртвым все шесть часов TTL: mtime свежий, перекачки не будет, а
+      // распаковка падает на каждом заходе. Выкидываем и качаем заново.
+      try { fs.unlinkSync(file); } catch { /* уже нет */ }
     }
   }
 
@@ -154,7 +154,7 @@ async function load(url) {
   const gz = isGz ? buf : zlib.gzipSync(buf);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, gz);
-  return { xml: await unpack(gz), version: String(fs.statSync(file).mtimeMs), fromCache: false };
+  return { xml: await unpack(gz), version: String(fs.statSync(file).mtimeMs) };
 }
 
 /** Версия фида без его скачивания — по ней sync решает, нужен ли фид вообще.
@@ -168,4 +168,4 @@ function cachedVersion(url) {
   }
 }
 
-module.exports = { load, cachedVersion, cachePath, fetchWithStallTimeout, TTL_MS };
+module.exports = { load, cachedVersion, cachePath, key, pathForKey };

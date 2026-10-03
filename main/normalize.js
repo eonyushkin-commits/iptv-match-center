@@ -34,16 +34,10 @@ function translit(word) {
   return out;
 }
 
-/** Strips the provider's "UK: " style prefix, returns { country, rest }. */
-function splitPrefix(name) {
-  const m = name.match(/^([A-Z]{2,3}):\s*(.*)$/);
-  return m ? { country: m[1] === 'UK' ? 'GB' : m[1], rest: m[2] } : { country: null, rest: name };
-}
-
 /** Canonical token list. Same function is applied to playlist channel names and EPG team names. */
 function tokens(name) {
-  const { rest } = splitPrefix(name);
-  const cleaned = rest
+  const cleaned = name
+    .replace(/^[A-Z]{2,3}:\s*/, '') // the provider's "UK: " style prefix
     .toLowerCase()
     .replace(/ё/g, 'е')
     .replace(/\(.*?\)|\[.*?\]/g, ' ')
@@ -54,7 +48,7 @@ function tokens(name) {
   for (let t of cleaned.split(/\s+/)) {
     if (!t) continue;
     t = CANON[t] ?? t;
-    if (/\p{Script=Cyrillic}/u.test(t)) t = CANON[t] ?? translit(t);
+    if (/\p{Script=Cyrillic}/u.test(t)) t = translit(t);
     if (STOP.has(t)) continue;
     out.push(t);
   }
