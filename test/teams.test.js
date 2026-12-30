@@ -43,6 +43,15 @@ describe('formsFor', () => {
 });
 
 describe('load: файл поверх семян', () => {
+  test('написание LiveOnSat учитывает словарь, явная правка имеет приоритет', () => {
+    const aliases = { 'Inter': ['Интер'], 'Paris St Germain': [] };
+    store.writeJson(teams.filePath(), { v: 1, aliases });
+    const loaded = teams.load();
+    assert.deepStrictEqual(loaded['Inter Milan'], ['Интер']);
+    assert.deepStrictEqual(loaded['Paris St Germain'], []);
+    assert.deepStrictEqual(store.readJson(teams.filePath(), null).aliases, aliases);
+  });
+
   test('без файла отдаёт семена', () => {
     const aliases = teams.load();
     assert.deepStrictEqual(aliases['Bayern München'], ['Бавария']);

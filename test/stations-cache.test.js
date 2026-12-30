@@ -1,96 +1,168 @@
 'use strict';
-// Кэш заявок вещателей не должен запоминать провал.
-//
-// Ошибки по странам глушатся поодиночке — чтобы одна отвалившаяся не топила
-// остальные. Из-за этого полный обрыв сети выглядит ровно как честный ответ
-// «никто ничего не показывает»: `byCountry` пуст в обоих случаях. Такой
-// результат ложился в кэш на три часа, и всё это время источник даже не
-// спрашивали. Живой случай: сеть моргнула в 10:04, и до 13:04 в ленте не было
-// ни одной заявки вещателей — 273 трансляции только из EPG и ни слова о том,
-// что произошло.
-//
-// Отличить одно от другого можно только счётчиком ответивших стран, поэтому
-// collectStations его и возвращает.
-const { test, describe } = require('node:test');
-const assert = require('node:assert');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
+const store = require('../main/store');
+const tv = require('../main/liveonsat');
+const sync = require('../main/sync');
+const feed = require('../main/epg/feed');
+const { competitionNames, competitionFor } = require('../main/competitions');
 
-const broadcasters = require('../main/broadcasters');
+const HOUR = 3600000;
+const start = Math.floor(Date.now() / 60000) * 60000 + HOUR;
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'main', 'sync.js'), 'utf8');
-
-describe('collectStations сообщает, сколько стран ответило', () => {
-  test('форма результата — не голая карта', () => {
-    // Голая карта не даёт отличить «сеть легла» от «никто не показывает».
-    assert.match(SRC, /const \{ byCountry, asked, answered \} = await broadcasters\.collectStations/);
-  });
-
-  test('sync.js не пишет кэш, когда не ответил никто', () => {
-    const guard = SRC.match(/if \(!answered\) \{[\s\S]{0,300}?\}/);
-    assert.ok(guard, 'нет проверки answered перед записью кэша');
-    assert.ok(!/writeJson/.test(guard[0]), 'в ветке провала не должно быть записи кэша');
-    assert.match(guard[0], /onProgress/, 'о провале надо сказать пользователю, а не молчать');
-  });
-
-  test('порядок важен: проверка стоит ДО записи', () => {
-    const iGuard = SRC.indexOf('if (!answered)');
-    const iWrite = SRC.indexOf('store.writeJson(stationsPath()');
-    assert.ok(iGuard > 0 && iWrite > 0);
-    assert.ok(iGuard < iWrite, 'иначе провал успеет попасть в кэш');
-  });
-
-  test('в кэш кладётся счётчик — чтобы потом было что предъявить', () => {
-    assert.match(SRC, /answered,/);
-  });
-});
-
-describe('collectStations: счётчик на живой форме данных', () => {
-  const fixtures = ['1', '2'];
-
-  test('все страны ответили — answered равен asked', async () => {
-    const res = await withFetch(async () => ({ 1: [{ station: { name: 'Матч ТВ' } }] }),
-      () => broadcasters.collectStations(fixtures, ['RU', 'GB'], () => {}));
-    assert.strictEqual(res.asked, 2);
-    assert.strictEqual(res.answered, 2);
-    assert.strictEqual(res.byCountry.size, 2);
-  });
-
-  test('все страны отвалились — answered ноль, карта пуста', async () => {
-    const res = await withFetch(async () => { throw new Error('сеть'); },
-      () => broadcasters.collectStations(fixtures, ['RU', 'GB'], () => {}));
-    assert.strictEqual(res.answered, 0);
-    assert.strictEqual(res.byCountry.size, 0);
-  });
-
-  // Тот самый двусмысленный случай: ответили все, но нашим матчам ничего не
-  // соответствует. Карта пуста — как и при обрыве, — но answered не ноль.
-  test('ответили, но по нашим матчам пусто — answered НЕ ноль', async () => {
-    const res = await withFetch(async () => ({ 999: [{ station: { name: 'Чужой матч' } }] }),
-      () => broadcasters.collectStations(fixtures, ['RU', 'GB'], () => {}));
-    assert.strictEqual(res.answered, 2, 'это честный ответ, его кэшировать можно');
-    assert.strictEqual(res.byCountry.size, 0);
-  });
-
-  test('часть стран отвалилась — считаются только ответившие', async () => {
-    let n = 0;
-    const res = await withFetch(async () => {
-      if (++n % 2 === 0) throw new Error('сеть');
-      return { 1: [{ station: { name: 'Матч ТВ' } }] };
-    }, () => broadcasters.collectStations(fixtures, ['RU', 'GB', 'DE', 'FR'], () => {}));
-    assert.strictEqual(res.asked, 4);
-    assert.strictEqual(res.answered, 2);
-  });
-});
-
-/** Подменяет сеть на время одного вызова: net.js выбирает fetch при каждом
- * запросе, так что достаточно подменить глобальный. */
-async function withFetch(impl, run) {
-  const real = globalThis.fetch;
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: impl });
-  try {
-    return await run();
-  } finally {
-    globalThis.fetch = real;
-  }
+function game({ title = 'Coventry City v Brentford', league = 'English Premier League - Week 18',
+  time = start, stations = ['Sky Sports Tennis HD'] } = {}) {
+  const links = stations.map((name) =>
+    `<a class = chan_live_not_free onmouseover="return overlib('<table></table>');" onmouseout="return nd();">${name} </a>`);
+  return `<span class = comp_head>${league}</span><div class = blockfix >
+    <div class=fix_text><div class = imgCenter></div>
+    <div class = fLeft style="width:270px">${title}</div></div>
+    <div class="fLeft_time_live dynamic-time" data-timestamp="${Math.floor(time / 1000)}">ST: 20:30</div>
+    ${links.join('')}
+    <!-- around all tables of a channel type 4/5 ENDS-->
+    <a onmouseout="return nd();">Sky Sports Golf HD</a></div>`;
 }
+
+function setup(t, html = game()) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-tv-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  store.setRoot(dir);
+  const playlistPath = path.join(dir, 'test.m3u');
+  fs.writeFileSync(playlistPath, '#EXTM3U\n#EXTINF:-1 tvg-id="ch1",UK: Sky Sports Tennis HD\nhttps://example.invalid/stream\n');
+  const epgUrl = 'https://example.invalid/feed';
+  const stamp = new Date(start).toISOString().replace(/\D/g, '').slice(0, 14);
+  const xml = `<tv><programme channel="ch1" start="${stamp} +0000"><title>Coventry City - Brentford</title></programme></tv>`;
+  fs.writeFileSync(feed.cachePath(epgUrl), zlib.gzipSync(xml));
+  const fetch = t.mock.method(global, 'fetch', async () => new Response(html));
+  return { config: { playlistPath, epgUrl }, file: path.join(dir, 'stations.json'), fetch };
+}
+
+test('граница года, даты UTC и исключение перенесённых матчей', () => {
+  const first = Date.UTC(2026, 11, 30, 19, 30);
+  assert.equal(tv.scheduleUrl(first, first + 6 * 86400000),
+    'https://liveonsat.com/2day.php?start_dd=30&start_mm=12&start_yyyy=2026&end_dd=05&end_mm=01&end_yyyy=2027&postponed=0');
+});
+
+test('для настроек используются названия турниров LiveOnSat с учётом этапа и страны', () => {
+  assert.equal(new Set(competitionNames).size, 40);
+  for (const [heading, name] of [
+    ['Russian Premier League - Week 16', 'Russian Premier League'], ['Russian Cup (Kubok Rossii) - Regions Path', 'Russian Cup (Kubok Rossii)'],
+    ['Russian FNL - Week 8', 'Russian FNL'], ['Russian Super Cup - FINAL', 'Russian Super Cup'],
+    ['German 2. Bundesliga - Week 1', 'German 2. Bundesliga'], ['English Championship - Week 20', 'English Championship'],
+    ['UEFA Conference League - 3rd Qualifying Round', 'UEFA Conference League Qualification'], ['UEFA Europa League - League Phase', 'UEFA Europa League'],
+    ['UEFA Champions League - Play-Off (1st Leg)', 'UEFA Champions League Qualification'], ['Spanish Cup (Copa del Rey) - Final', 'Spanish Cup (Copa del Rey)'],
+    ['Turkiye Super Lig - Week 5', 'Türkiye Süper Lig'], ['Brazilian Série A - Week 20', 'Brazilian Série A'],
+  ]) assert.equal(competitionFor(heading, Date.UTC(2026, 7, 1)), name, heading);
+  assert.equal(competitionFor('UEFA Champions League - Play-Off', Date.UTC(2026, 1, 15)), 'UEFA Champions League');
+  for (const heading of ['Russian FNL 2A', 'English FA Cup - 3rd Round DRAW', 'Scottish Championship',
+    'English Premier League - Week 4 (POSTPONED)', 'Russian Womens Cup', 'AFC Champions League 2']) {
+    assert.equal(competitionFor(heading, start), null);
+  }
+});
+
+test('станции привязаны к своей игре, повторы и интернет-сервисы отсекаются', () => {
+  const rows = tv.parse(game({ stations: ['Sky Sports Tennis HD', 'Canal+ Extra 7 Polska HD',
+    'Sky Sport 3 NZ HD', 'Sky Sports+ [via APP]', 'Sky Go UK [online]', 'DAZN Portugal ($/geo/R)', 'USA Network HD'] })
+    + game({ title: 'CSKA Moscow v Spartak Moscow', league: 'Russian Premier League', stations: ['MATCH! Premier HD 📺'] }));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].start, start);
+  assert.deepEqual(rows[0].stations, [
+    { country: 'GB', name: 'Sky Sports Tennis HD' }, { country: 'PL', name: 'Canal+ Extra 7 HD' },
+    { country: 'NZ', name: 'Sky Sport 3 HD' }, { country: 'US', name: 'USA Network HD' },
+  ]);
+  assert.deepEqual(rows[1].stations, [{ country: 'RU', name: 'MATCH! Premier HD' }]);
+});
+
+test('id не зависит от порядка, станции объединяются, перенос меняет id', () => {
+  const other = game({ title: 'Brighton &amp; Hove Albion v Arsenal' });
+  const a = tv.parse(game() + other + game({ stations: ['Sky Sports Tennis HD', 'TNT Sports 1 HD'] }));
+  const b = tv.parse(other + game());
+  assert.equal(a.length, 2);
+  assert.equal(a[0].stations.length, 2);
+  assert.equal(a[0].id, b[1].id);
+  assert.equal(a[1].home, 'Brighton & Hove Albion');
+  assert.notEqual(a[0].id, tv.parse(game({ time: start + HOUR }))[0].id);
+});
+
+test('один запрос за расписанием и каналами, затем используются кэши ТВ и EPG', async (t) => {
+  const { config, fetch } = setup(t);
+  const first = await sync.run(config);
+  const second = await sync.run(config);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(new URL(fetch.mock.calls[0].arguments[0]).hostname, 'liveonsat.com');
+  assert.equal(second.stats.reusedLinks, 1);
+  assert.deepEqual(second.events, first.events);
+  const event = first.events[0];
+  assert.equal(event.tournament, 'English Premier League');
+  assert.equal(event.broadcasts[0].broadcaster.source, 'LiveOnSat');
+  assert.deepEqual(event.broadcasts[0].sources, ['epg', 'broadcaster']);
+  assert.equal(event.end, start + 2 * HOUR);
+  assert.ok(!('homeScore' in event));
+});
+
+test('игра без распознанной станции всё равно ищется по EPG', async (t) => {
+  const { config } = setup(t, game({ stations: ['Unknown TV'] }));
+  const guide = await sync.run(config);
+  assert.deepEqual(guide.events[0].broadcasts[0].sources, ['epg']);
+});
+
+test('настройки фильтруют уже сохранённое расписание, отключение всех не требует сети', async (t) => {
+  const { config, fetch } = setup(t, game() + game({ title: 'Juventus v Milan', league: 'Italian Serie A' }));
+  const off = await tv.schedule(6, competitionNames);
+  assert.equal(off.fixtures.length, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await tv.schedule(6, ['Italian Serie A'])).fixtures[0].competition, 'English Premier League');
+  assert.equal((await tv.schedule(6, ['English Premier League'])).fixtures[0].competition, 'Italian Serie A');
+  assert.equal((await sync.run({ ...config, disabledCompetitions: ['English Premier League', 'Italian Serie A'] })).events.length, 0);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('кэш переживает сбой, через сутки используем последнюю сетку без перезаписи', async (t) => {
+  const { config, fetch, file } = setup(t);
+  const guide = await sync.run(config);
+  const old = store.readJson(file);
+  old.at -= 4 * HOUR;
+  store.writeJson(file, old);
+  fetch.mock.mockImplementation(async () => new Response('<html>error</html>'));
+  const stale = await sync.run(config);
+  assert.match(stale.stats.warning, /из кэша/);
+  assert.deepEqual(stale.events, guide.events);
+  assert.deepEqual(store.readJson(file), old);
+  old.at -= 24 * HOUR;
+  store.writeJson(file, old);
+  const before = fs.readFileSync(path.join(store.root, 'guide.json'));
+  await assert.rejects(sync.run(config), /LiveOnSat/);
+  assert.deepEqual(fs.readFileSync(path.join(store.root, 'guide.json')), before);
+});
+
+test('старый кэш без турниров и HTTP 403 не обнуляют рабочую сетку', async (t) => {
+  const { config, file, fetch } = setup(t);
+  const old = { source: 'LiveOnSat', at: Date.now(), rows: [{ home: 'A', away: 'B', start, stations: [] }] };
+  store.writeJson(file, old);
+  const saved = { v: 2, events: [{ id: 'legacy', start }] };
+  store.writeJson(path.join(store.root, 'guide.json'), saved);
+  fetch.mock.mockImplementation(async () => new Response(null, { status: 403 }));
+  await assert.rejects(sync.run(config), /LiveOnSat.*403/);
+  assert.deepEqual(sync.cached(), saved);
+  assert.deepEqual(store.readJson(file), old);
+});
+
+test('без EPG можно включить трансляцию по ТВ-гиду, кэш связей остаётся прежним', async (t) => {
+  const { config } = setup(t);
+  const links = path.join(store.root, 'links.json');
+  store.writeJson(links, { v: 2, feedVersion: 'old' });
+  const guide = await sync.run({ ...config, epgUrl: '' });
+  assert.match(guide.stats.warning, /только по LiveOnSat/);
+  assert.deepEqual(guide.events[0].broadcasts[0].sources, ['broadcaster']);
+  assert.equal(store.readJson(links).feedVersion, 'old');
+});
+
+test('оценка окончания учитывает только подходящие передачи EPG', () => {
+  const stops = [15, 110, 125, 300].map((min) => ({ epg: { stop: start + min * 60000 } }));
+  assert.equal(sync.estimatedEnd(start, stops), start + 125 * 60000);
+  assert.equal(sync.estimatedEnd(start, [{ epg: null }]), start + 120 * 60000);
+});

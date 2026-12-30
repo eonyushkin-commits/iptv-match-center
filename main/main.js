@@ -7,7 +7,7 @@ const paths = require('./paths');
 const sync = require('./sync');
 const playlist = require('./playlist');
 const player = require('./player');
-const fotmob = require('./fotmob');
+const { competitionGroups } = require('./competitions');
 const { autoUpdater } = require('electron-updater');
 
 let win = null;
@@ -61,6 +61,8 @@ function createWindow() {
     backgroundColor: '#0e131a',
     autoHideMenuBar: true,
     webPreferences: {
+      // Без префикса persist: Chromium держит сессию и кэш гербов только в памяти.
+      partition: 'guide',
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -190,16 +192,6 @@ ipcMain.handle('guide:sync', async () => {
   }
 });
 
-ipcMain.handle('guide:refreshScores', async () => {
-  const guide = sync.cached();
-  if (!guide) return { ok: true, guide: null };
-  try {
-    return { ok: true, guide: await sync.refreshScores(guide) };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-});
-
 /* ---------------- настройки ---------------- */
 
 // Диалоги выбора файла — без побочных эффектов: просто возвращают путь.
@@ -222,9 +214,7 @@ ipcMain.handle('settings:get', () => {
     playlistPath: raw.playlistPath || '',
     epgUrl: raw.epgUrl || '',
     vlcPath: raw.vlcPath || '',
-    // Статика из fotmob.js — сетевой запрос за каталогом турниров тут не
-    // нужен, чек-лист показывает только наш кураторский список.
-    competitions: fotmob.COMPETITIONS,
+    competitionGroups,
     disabledCompetitions: raw.disabledCompetitions || [],
   };
 });

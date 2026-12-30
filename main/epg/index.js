@@ -243,7 +243,7 @@ function mergeWindows(kickoffs, halfWidth) {
  */
 function window(rows, kickoffs, halfWidth) {
   // Нет свистков — не «показать всё», а «смотреть не на что». Разница
-  // существенная: если FotMob целиком отвалится, список матчей окажется
+  // существенная: если отключить все турниры, список матчей окажется
   // пустым, и трактовка «без фильтра» развернула бы в память весь фид
   // (431 тысяча объектов) ради нуля матчей.
   if (!kickoffs.length) return [];
@@ -273,5 +273,5 @@ function firstAtOrAfter(programmes, ms, startOf = (p) => p.start) {
 
 module.exports = {
   build, get, window, firstAtOrAfter, channelsKey,
-  indexPath, pruneIndexes, parseTime,
+  indexPath, pruneIndexes, parseTime, decodeEntities,
 };
