@@ -1,19 +1,5 @@
 'use strict';
 const { tokens, similarityTokens } = require('./normalize');
-const { fetchJson, BATCH_SIZE } = require('./net');
-
-/**
- * Собственные данные FotMob «где смотреть», по одной стране за запрос.
- * Найдено живьём: параметр `matchId` этот эндпоинт игнорирует полностью
- * (проверено на трёх разных id — побайтово одинаковые ответы), меняет
- * результат только `countryCode`, так что фиктивного id хватает на все
- * вызовы. Ответ — плоская карта `{ [matchId]: [{ station: {name} }] }` по
- * всем матчам, что FotMob знает для этой страны прямо сейчас.
- */
-async function fetchListings(countryCode) {
-  const url = `https://www.fotmob.com/api/data/tvlistings?matchId=1&countryCode=${countryCode}`;
-  return fetchJson(url, `tvlistings ${countryCode}`);
-}
 
 // Свисток до финального, с запасом. Нужен только чтобы решить, пересекаются
 // ли две заявки на один канал, так что ошибаться в большую сторону безопасно.
@@ -28,7 +14,7 @@ const MATCH_LEN_MS = 105 * 60 * 1000;
 function prepareChannels(countryChannels) {
   return countryChannels
     .filter((c) => c.id)
-    .map((c) => ({ id: c.id, tokens: tokens(c.name) }));
+    .map((c) => ({ id: c.id, tokens: tokens(c.name.replace(/\b0+(\d+)\b/g, '$1')) }));
 }
 
 /**
@@ -52,59 +38,7 @@ function matchingIds(stationTokens, prepared) {
 }
 
 /**
- * СЕТЕВАЯ половина. Возвращает только имена станций, а не сырой ответ: сырьё
- * это ~40 стран по 300 КБ, тащить его дальше незачем.
- *
- * Возвращает ещё и счётчик ответивших стран, и это не статистика ради
- * статистики. Пустой результат сам по себе двусмыслен: то ли ни одна страна
- * не показывает наши матчи (практически невероятно на четырёх десятках
- * стран), то ли сеть легла целиком. Различить их можно только так — и это
- * различие важно, потому что кэшировать провал нельзя.
- *
- * @returns { byCountry: Map<countryCode, Map<fixtureId, string[]>>, asked, answered }
- */
-async function collectStations(fixtureIds, countries, onProgress = () => {}) {
-  const wanted = new Set(fixtureIds.map(String));
-  const byCountry = new Map();
-  let answered = 0;
-
-  for (let i = 0; i < countries.length; i += BATCH_SIZE) {
-    const batch = countries.slice(i, i + BATCH_SIZE);
-    onProgress(`Вещатели: ${batch.join(', ')}`);
-    const listingsBatch = await Promise.all(batch.map(async (country) => {
-      try {
-        return await fetchListings(country);
-      } catch {
-        return null; // одна отвалившаяся страна не топит остальные
-      }
-    }));
-
-    for (let bi = 0; bi < batch.length; bi++) {
-      const listings = listingsBatch[bi];
-      if (!listings) continue;
-      answered++;
-      const perFixture = new Map();
-      for (const [fid, entries] of Object.entries(listings)) {
-        if (!wanted.has(fid)) continue;
-        const names = [];
-        for (const e of entries) {
-          const name = e.station?.name || e.station?.callSign;
-          if (name) names.push(name);
-        }
-        if (names.length) perFixture.set(fid, names);
-      }
-      if (perFixture.size) byCountry.set(batch[bi], perFixture);
-    }
-  }
-  return { byCountry, asked: countries.length, answered };
-}
-
-/**
  * ЧИСТАЯ половина: имена станций -> заявки на каналы, с уликой.
- *
- * Страна не выводится из текста, а задаётся самим запросом — это структурно
- * исключает путаницу между Sky UK, Sky DE и Sky IT, которую поиск только по
- * имени устроил бы неизбежно.
  *
  * @returns Map<fixtureId, Map<channelId, { station, country }>>
  */
@@ -115,11 +49,6 @@ function claimsFromStations(stationsByCountry, channels, fixtures) {
     if (!byCountry.has(c.country)) byCountry.set(c.country, []);
     byCountry.get(c.country).push(c);
   }
-  // Ключи ответа FotMob и наши id матчей — и то и другое строки (проверено у
-  // источника). Таблица не переводит тип, а отбрасывает заявки на матчи не из
-  // нашего списка: у такого id нет `start`, и вся арифметика по времени в
-  // dropUnsound() считалась бы на NaN. Заодно страхует стык, если FotMob
-  // когда-нибудь сменит тип на одной из сторон.
   const realId = new Map(fixtures.map((f) => [String(f.id), f.id]));
 
   const claims = new Map();
@@ -134,10 +63,18 @@ function claimsFromStations(stationsByCountry, channels, fixtures) {
       if (fid === undefined) continue;
       for (const name of names) {
         let ids = idsByName.get(name);
-        if (!ids) idsByName.set(name, ids = matchingIds(tokens(name), prepared));
+        if (!ids) {
+          ids = matchingIds(tokens(name), prepared);
+          const local = name.replace(/^NOW Premier League\b/i, 'Now Sports PL')
+            .replace(/^Sky Sports\+ TV\b/i, 'Sky Sports Plus');
+          if (local !== name) {
+            for (const id of matchingIds(tokens(local), prepared)) ids.add(id);
+          }
+          idsByName.set(name, ids);
+        }
         for (const id of ids) {
           if (!claims.has(fid)) claims.set(fid, new Map());
-          claims.get(fid).set(id, { station: name, country });
+          claims.get(fid).set(id, { station: name, country, source: 'LiveOnSat' });
         }
       }
     }
@@ -148,10 +85,7 @@ function claimsFromStations(stationsByCountry, channels, fixtures) {
 /**
  * Выбрасывает заявки, про которые можно ПОКАЗАТЬ, что источник ошибся.
  *
- * Источник отвечает на уровне ПРАВООБЛАДАТЕЛЯ, а не «какой канал в какую
- * минуту» — это его главное свойство, и из него всё остальное. Он спокойно
- * называет один канал сразу на пять матчей, два из которых идут
- * одновременно; живой аудит дал 21 ложную привязку из 242.
+ * При сопоставлении названий разные каналы могут слиться в один.
  *
  * Две чисто локальные проверки, без единого нового запроса:
  *   1. Один канал на два пересекающихся по времени матча — физически
@@ -207,4 +141,4 @@ function dropUnsound(claims, fixtures, epgConfirmed, epgClaimsOther) {
   return claims;
 }
 
-module.exports = { collectStations, claimsFromStations, dropUnsound, prepareChannels, matchingIds };
+module.exports = { claimsFromStations, dropUnsound, prepareChannels, matchingIds };

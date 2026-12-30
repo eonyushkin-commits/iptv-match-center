@@ -1,8 +1,8 @@
 {
   "name": "iptv-match-center",
-  "version": "2.3.2",
+  "version": "2.4.2",
   "private": true,
-  "description": "Спортивная телепрограмма поверх IPTV-плейлиста: расписание FotMob + сопоставление с EPG + VLC",
+  "description": "Спортивная телепрограмма поверх IPTV-плейлиста: расписание LiveOnSat + сопоставление с EPG + VLC",
   "license": "MIT",
   "main": "main/main.js",
   "type": "commonjs",

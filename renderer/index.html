@@ -2,12 +2,8 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
-  <!-- Ровно то, что окну нужно, и ничего сверх: рендерер не делает ни одного
-       сетевого вызова, только IPC, а он под CSP не подпадает. Единственный
-       внешний хост — гербы FotMob. `unsafe-inline` для стилей нужен: цвет
-       турнира ставится инлайновым свойством. -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src https://images.fotmob.com data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+        content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' https://cdn.jsdelivr.net/gh/" />
   <title>IPTV Матч-центр</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -39,9 +35,9 @@
     </nav>
 
     <div class="legend">
-      <span><i class="l-confirmed"></i>EPG + FotMob</span>
+      <span><i class="l-confirmed"></i>EPG + ТВ-гид</span>
       <span><i class="l-epg"></i>только EPG</span>
-      <span><i class="l-fotmob"></i>только FotMob</span>
+      <span><i class="l-listing"></i>только ТВ-гид</span>
     </div>
 
     <div class="list" id="list"></div>

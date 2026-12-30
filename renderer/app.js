@@ -34,25 +34,12 @@ function dateBadge(startMs) {
   return DAY.format(new Date(startMs));
 }
 
-// Дольше этого матч от свистка не идёт. Статус последнего синка успевает
-// устареть — это клиентская подстраховка, чтобы закончившийся матч не висел
-// вечно с той минутой, на которой его застали.
-const MATCH_MAX_MS = 150 * 60 * 1000;
+// У сохранённых сеток 2.3.х нет времени окончания.
+const endOf = (event) => event.end ?? event.start + 120 * 60000;
 
-function visibleEvents() {
-  const cutoff = Date.now() - MATCH_MAX_MS;
-  return guide.events.filter((e) => e.start > cutoff);
-}
-
-function crest(url, alt) {
-  const img = document.createElement('img');
-  img.className = 'crest';
-  img.alt = alt;
-  img.loading = 'lazy';
-  img.addEventListener('error', () => { img.style.display = 'none'; });
-  if (url) img.src = url;
-  else img.style.display = 'none';
-  return img;
+function initials(team) {
+  const words = team.match(/[\p{L}\p{N}]+/gu) || [];
+  return (words.length > 1 ? words[0][0] + words[1][0] : team.slice(0, 2)).toUpperCase();
 }
 
 /**
@@ -70,7 +57,7 @@ function provenanceText(b) {
     lines.push(`В программе канала: «${b.epg.title}» (${when})`);
     if (!b.epg.exact) lines.push('Имя команды опознано неточно');
   }
-  if (b.broadcaster) lines.push(`FotMob: права у «${b.broadcaster.station}» (${b.broadcaster.country})`);
+  if (b.broadcaster) lines.push(`${b.broadcaster.source || 'ТВ-гид'} указывает «${b.broadcaster.station}» (${b.broadcaster.country})`);
   if (b.sources.length > 1) lines.push('Подтверждено обоими источниками');
   else if (!b.epg) lines.push('Телепрограмма канала это не подтверждает');
   lines.push('', ...b.streams.map((s) => s.name));
@@ -85,12 +72,12 @@ function provenanceText(b) {
  * чипе, так что сведения не потеряны — только разгружен вид.
  */
 const KIND = {
-  confirmed: { cls: 'is-confirmed', mark: '✓' }, // EPG и FotMob сошлись
+  confirmed: { cls: 'is-confirmed', mark: '✓' }, // EPG и телегид сошлись
   epg: { cls: 'is-epg', mark: '' }, // только телепрограмма канала
-  fotmob: { cls: 'is-fotmob', mark: '' }, // только права по версии FotMob
+  listing: { cls: 'is-listing', mark: '' }, // только расписание ТВ
 };
 
-const kindOf = (b) => (b.sources.length > 1 ? KIND.confirmed : (b.epg ? KIND.epg : KIND.fotmob));
+const kindOf = (b) => (b.sources.length > 1 ? KIND.confirmed : (b.epg ? KIND.epg : KIND.listing));
 
 function chipFor(event, broadcast) {
   const chip = document.createElement('button');
@@ -111,60 +98,72 @@ function chipFor(event, broadcast) {
   return chip;
 }
 
+function teamMark(tournament, team) {
+  const mark = document.createElement('span');
+  mark.className = 'team-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.textContent = initials(team);
+  const url = window.api.crestUrl(tournament, team);
+  if (url) {
+    const img = document.createElement('img');
+    img.className = 'crest';
+    img.alt = '';
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    // До загрузки и при ошибке остаются инициалы.
+    img.onload = () => mark.replaceWith(img);
+    img.onerror = () => img.remove();
+    mark.append(img);
+    img.src = url;
+  }
+  return mark;
+}
+
 function teamsGrid(event) {
   const grid = document.createElement('div');
   grid.className = 'teams';
-  const rows = [
-    { name: event.homeShort || event.home, logo: event.homeLogo, score: event.homeScore },
-    { name: event.awayShort || event.away, logo: event.awayLogo, score: event.awayScore },
-  ];
-  for (const r of rows) {
+  for (const team of [event.home, event.away]) {
     const row = document.createElement('div');
     row.className = 'team';
-    row.append(crest(r.logo, r.name));
     const name = document.createElement('span');
     name.className = 'team-name';
-    name.textContent = r.name;
-    row.append(name);
+    name.textContent = team;
+    name.title = team;
+    row.append(teamMark(event.tournament, team), name);
     grid.append(row);
   }
 
   const side = document.createElement('div');
-  side.className = 'side';
-  if (event.status === 'notstarted') {
-    side.classList.add('is-time');
-    side.textContent = TIME.format(new Date(event.start));
-  } else {
-    for (const r of rows) {
-      const s = document.createElement('span');
-      s.textContent = r.score ?? 0;
-      side.append(s);
-    }
-  }
+  side.className = 'side is-time';
+  side.textContent = TIME.format(event.start);
   grid.append(side);
   return grid;
 }
 
-function matchCard(event) {
+const ACCENTS = ['#7eb2fb', '#e9a1be', '#60c6ab', '#bc9bf4', '#edb06f', '#72c7e4', '#e68982'];
+
+function matchCard(event, live) {
   const card = document.createElement('article');
   card.className = 'card';
-  if (event.status === 'inprogress') card.classList.add('is-live');
-  if (event.tournamentColor) card.style.setProperty('--accent', event.tournamentColor);
+  if (live) card.classList.add('is-live');
+  // Выбор цвета зависит только от названия турнира.
+  const hash = [...event.tournament].reduce((sum, ch) => sum + ch.codePointAt(0), 0);
+  card.style.setProperty('--accent', ACCENTS[hash % ACCENTS.length]);
 
   const top = document.createElement('div');
   top.className = 'top';
   const league = document.createElement('div');
   league.className = 'league';
-  if (event.tournamentLogo) league.append(crest(event.tournamentLogo, ''));
   const lname = document.createElement('span');
   lname.textContent = event.tournament;
   league.append(lname);
   top.append(league);
 
   const badge = document.createElement('span');
-  if (event.status === 'inprogress') {
+  if (live) {
     badge.className = 'badge is-live';
-    badge.textContent = event.clock ? `LIVE · ${event.clock}` : 'LIVE';
+    badge.textContent = 'В эфире';
+    badge.title = 'По расписанию примерно до ' + TIME.format(endOf(event));
   } else {
     badge.className = 'badge';
     badge.textContent = dateBadge(event.start);
@@ -189,12 +188,12 @@ async function play(event, broadcast) {
   showDiag(res.ok ? '' : `Не удалось запустить VLC: ${res.error}`);
 }
 
-function section(title, events) {
+function section(title, events, live = false) {
   const wrap = document.createElement('section');
   const h = document.createElement('h2');
   h.textContent = title;
   wrap.append(h);
-  for (const e of events) wrap.append(matchCard(e));
+  for (const e of events) wrap.append(matchCard(e, live));
   return wrap;
 }
 
@@ -204,7 +203,9 @@ function renderFilters() {
   }
 }
 
+let renderedAt = 0;
 function render() {
+  renderedAt = Date.now();
   renderFilters();
   const list = el('list');
   list.replaceChildren();
@@ -217,10 +218,10 @@ function render() {
     return;
   }
 
-  const all = visibleEvents();
-  const live = all.filter((e) => e.status === 'inprogress');
-  const upcoming = all.filter((e) => e.status === 'notstarted');
-  if (filter !== 'upcoming' && live.length) list.append(section('Сейчас в эфире', live));
+  const all = guide.events.filter((e) => endOf(e) > renderedAt);
+  const live = all.filter((e) => e.start <= renderedAt);
+  const upcoming = all.filter((e) => e.start > renderedAt);
+  if (filter !== 'upcoming' && live.length) list.append(section('Сейчас в эфире', live, true));
   if (filter !== 'live' && upcoming.length) list.append(section('Предстоящие', upcoming));
   if (!list.children.length) {
     const p = document.createElement('p');
@@ -237,8 +238,6 @@ el('filters').addEventListener('click', (e) => {
   render();
 });
 
-// Два независимых темпа. Расписание и каналы меняются медленно, счёт — нет.
-// Общий флаг: оба пути пишут guide.json, значит одновременно им нельзя.
 let syncing = false;
 
 async function doFullSync() {
@@ -255,14 +254,15 @@ async function doFullSync() {
   syncing = false;
 
   if (!res.ok) {
-    el('status').textContent = `Не удалось обновить: ${res.error}`;
+    const saved = guide ? ` · Сетка от ${DAY.format(guide.generatedAt)}, ${TIME.format(guide.generatedAt)}` : '';
+    el('status').textContent = `Не удалось обновить: ${res.error}${saved}`;
     return;
   }
   guide = res.guide;
   const s = guide.stats;
   el('status').textContent = `Обновлено ${TIME.format(new Date(guide.generatedAt))} · матчей ${s.events}`
     + ` · трансляций ${s.broadcasts}`
-    + (s.indexReused ? ' · EPG из индекса' : ' · EPG разобран заново')
+    + (s.epgUnavailable || s.epgSkipped ? '' : s.indexReused ? ' · EPG из индекса' : ' · EPG разобран заново')
     + (s.reusedLinks ? ` · связей переиспользовано ${s.reusedLinks}` : '')
     // Строку прогресса с предупреждением этапа эта итоговая затирает через
     // миллисекунды — поэтому оно приезжает в stats и повторяется здесь.
@@ -271,18 +271,16 @@ async function doFullSync() {
   list.scrollTop = scrollTop;
 }
 
-// Тихо: ни блокировки кнопки, ни сообщений — виден только результат.
-async function doScoreRefresh() {
-  if (syncing) return;
-  syncing = true;
-  const list = el('list');
-  const scrollTop = list.scrollTop;
-  const res = await window.api.refreshScores();
-  syncing = false;
-  if (!res.ok || !res.guide) return;
-  guide = res.guide;
+// Местные часы переключают карточки между разделами без запросов к сети.
+function tick() {
+  if (!guide) return;
+  const now = Date.now();
+  const passed = (t) => t > renderedAt && t <= now;
+  if (now >= renderedAt && localDay(new Date(now)) === localDay(new Date(renderedAt))
+    && !guide.events.some((e) => passed(e.start) || passed(endOf(e)))) return;
+  const top = el('list').scrollTop;
   render();
-  list.scrollTop = scrollTop;
+  el('list').scrollTop = top;
 }
 
 el('sync').addEventListener('click', doFullSync);
@@ -292,7 +290,8 @@ el('sync').addEventListener('click', doFullSync);
 let playlistReady = false;
 setInterval(() => { if (playlistReady) doFullSync(); }, 60 * 60 * 1000);
 setInterval(() => { if (playlistReady && !guide) doFullSync(); }, 5 * 60 * 1000);
-setInterval(() => { if (guide) doScoreRefresh(); }, 3 * 60 * 1000);
+setInterval(tick, 15000);
+document.addEventListener('visibilitychange', tick);
 
 window.api.onProgress(({ text }) => { el('status').textContent = text; });
 
@@ -317,40 +316,24 @@ function settingsError(message) {
   p.textContent = message || '';
 }
 
-// Группировка по `country` — это собственное название группы у FotMob, тот же
-// источник, что и у списка турниров. International первой, остальные по
-// алфавиту: тот же порядок, что в каталоге самого FotMob. Данные статические,
-// сетевой запрос ради отрисовки чек-листа не нужен.
-function renderCompetitions(competitions, disabledIds) {
+function renderCompetitions(groups, disabledNames) {
   const list = el('competitionsList');
   list.replaceChildren();
-
-  const byCountry = new Map();
-  for (const c of competitions) {
-    if (!byCountry.has(c.country)) byCountry.set(c.country, []);
-    byCountry.get(c.country).push(c);
-  }
-  const countries = [...byCountry.keys()].sort((a, b) => {
-    if (a === 'International') return -1;
-    if (b === 'International') return 1;
-    return a.localeCompare(b);
-  });
-
-  for (const country of countries) {
+  for (const [country, names] of Object.entries(groups)) {
     const group = document.createElement('div');
     group.className = 'comp-group';
     const title = document.createElement('h3');
     title.textContent = country;
     group.append(title);
-    for (const c of byCountry.get(country)) {
+    for (const name of names) {
       const label = document.createElement('label');
       label.className = 'comp-item';
       const cb = document.createElement('input');
       cb.type = 'checkbox';
-      cb.value = String(c.id);
-      cb.checked = !disabledIds.includes(c.id);
+      cb.value = name;
+      cb.checked = !disabledNames.includes(name);
       const span = document.createElement('span');
-      span.textContent = c.name;
+      span.textContent = name;
       label.append(cb, span);
       group.append(label);
     }
@@ -361,17 +344,17 @@ function renderCompetitions(competitions, disabledIds) {
 // В конфиг пишется список ВЫКЛЮЧЕННЫХ турниров, а не включённых: тогда
 // отсутствие поля означает «ничего не выключено», то есть прежнее поведение
 // для уже существующих конфигов, без нужды перечислять все турниры явно.
-const disabledCompetitionIds = () =>
+const disabledCompetitionNames = () =>
   [...el('competitionsList').querySelectorAll('input[type="checkbox"]')]
     .filter((cb) => !cb.checked)
-    .map((cb) => Number(cb.value));
+    .map((cb) => cb.value);
 
 el('openSettings').addEventListener('click', async () => {
   const s = await window.api.getSettings();
   el('playlistInput').value = s.playlistPath;
   el('epgInput').value = s.epgUrl;
   el('vlcPathInput').value = s.vlcPath;
-  renderCompetitions(s.competitions, s.disabledCompetitions);
+  renderCompetitions(s.competitionGroups, s.disabledCompetitions);
   settingsError('');
   el('settingsDialog').showModal();
 });
@@ -395,7 +378,7 @@ el('settingsSave').addEventListener('click', async () => {
     playlistPath,
     epgUrl: el('epgInput').value.trim(),
     vlcPath: el('vlcPathInput').value.trim(),
-    disabledCompetitions: disabledCompetitionIds(),
+    disabledCompetitions: disabledCompetitionNames(),
   });
   if (!res.ok) { settingsError(res.error); return; }
   // Плейлист заведомо читается — settings:save проверяет это до записи

@@ -4,9 +4,9 @@ const store = require('./store');
 
 /**
  * Клубы, чьё русское вещательное имя не выводится транслитерацией имени от
- * FotMob вообще: переведённый экзоним («Bayern München» по-русски «Бавария»,
+ * LiveOnSat вообще: переведённый экзоним («Bayern München» по-русски «Бавария»,
  * это название земли, а не передача звучания), кириллическая аббревиатура,
- * которой у FotMob нет в принципе («ПСЖ»), или имя, слишком короткое либо
+ * которой у LiveOnSat нет в принципе («ПСЖ»), или имя, слишком короткое либо
  * богатое диакритикой, чтобы нечёткая ветка могла перекинуть мост.
  *
  * Это СЕМЕНА, а не источник правды. В предыдущем проекте такая же таблица
@@ -45,6 +45,17 @@ const SEED = {
   'West Ham United': ['Вест Хэм'],
 };
 
+// Сохраняем пользовательские варианты при смене написания в ТВ-гиде.
+// Явная запись под новым именем, в том числе пустая, имеет приоритет.
+const PREVIOUS = {
+  'Brighton H.A.': 'Brighton & Hove Albion', 'Preston N.E.': 'Preston North End',
+  'Athletic Bilbao': 'Athletic Club', 'Alavés': 'Deportivo Alavés',
+  'AC Milan': 'Milan', 'Inter Milan': 'Inter', 'Como 1907': 'Como',
+  'Paris St Germain': 'Paris Saint-Germain', 'Sporting Lisbon': 'Sporting CP',
+  'Vitória Guimarães': 'Vitória de Guimarães', 'Bayern Munich': 'Bayern München',
+  'FC Köln': '1. FC Köln', 'Besiktas': 'Beşiktaş', 'Bournemouth': 'AFC Bournemouth',
+};
+
 const FORMAT = 1;
 const filePath = () => path.join(store.root, 'teams.json');
 const candidatesPath = () => path.join(store.root, 'teams-candidates.json');
@@ -62,6 +73,9 @@ function load() {
       if (Array.isArray(list)) aliases[name] = list;
     }
   }
+  for (const [current, previous] of Object.entries(PREVIOUS)) {
+    if (aliases[previous]) aliases[current] ??= aliases[previous];
+  }
   return aliases;
 }
 
@@ -71,13 +85,13 @@ function ensureFile() {
   if (store.readJson(filePath(), null)) return;
   store.writeJson(filePath(), {
     v: FORMAT,
-    _: 'Имя команды у FotMob -> как её называют в заголовках EPG. Правьте свободно, перезапуск не нужен — файл читается на каждом синке.',
+    _: 'Имя команды у LiveOnSat -> как её называют в заголовках EPG. Правьте свободно, перезапуск не нужен — файл читается на каждом синке.',
     aliases: SEED,
   });
 }
 
 /**
- * Все формы имени одной стороны: полное, короткое от FotMob и всё, что есть
+ * Все формы имени одной стороны: полное, короткое, если есть и всё, что есть
  * в словаре. Вещатели сокращают («Lille – PSG», не «Lille – Paris
  * Saint-Germain»), и поиск только по полному имени такие показы терял.
  */

@@ -2,18 +2,11 @@
 const path = require('path');
 const { Worker } = require('worker_threads');
 const store = require('./store');
-const fotmob = require('./fotmob');
 const playlist = require('./playlist');
 const teams = require('./teams');
-const broadcasters = require('./broadcasters');
-const { BATCH_SIZE } = require('./net');
+const liveonsat = require('./liveonsat');
 
-const DAYS_BACK = 1;
 const DAYS_FORWARD = 6;
-
-// Заявки вещателей меняются медленно — они про права на показ, а не про
-// минуту эфира. Перепрашивать сорок стран на каждый синк незачем.
-const STATIONS_TTL_MS = 3 * 3600 * 1000;
 
 // Версия 2, а не 1, и это не косметика. В 2.0.0 связи переиспользовались без
 // проверки версии фида — и, что хуже, записывались обратно уже под ВЕРСИЕЙ
@@ -34,7 +27,6 @@ const LINKS_FORMAT = 2;
 // кэша: полный синк при запуске всё равно перезапишет файл.
 const GUIDE_FORMAT = 2;
 const linksPath = () => path.join(store.root, 'links.json');
-const stationsPath = () => path.join(store.root, 'stations.json');
 const guidePath = () => path.join(store.root, 'guide.json');
 
 /** Сетка с диска; чужая версия формата — то же, что отсутствие кэша (см.
@@ -83,37 +75,6 @@ function runStageInWorker(input, onProgress) {
   });
 }
 
-/** Имена станций по странам, с TTL. */
-async function stations(fixtureIds, countries, onProgress) {
-  const saved = store.readJson(stationsPath(), null);
-  if (saved && Date.now() - saved.at < STATIONS_TTL_MS) {
-    onProgress('Вещатели: беру из кэша…');
-    return new Map(saved.byCountry.map(([c, per]) => [c, new Map(per)]));
-  }
-  onProgress('Спрашиваю вещателей…');
-  const { byCountry, asked, answered } = await broadcasters.collectStations(fixtureIds, countries, onProgress);
-
-  // Провал НЕ кэшируем. Ошибки по странам глушатся поодиночке, чтобы одна
-  // отвалившаяся не топила остальные, — и из-за этого полный обрыв сети
-  // выглядел точно как честный ответ «никто ничего не показывает». Такой
-  // пустой ответ ложился в кэш на три часа, и всё это время источник даже не
-  // спрашивали. Поймано живьём: сеть моргнула в 10:04, и до 13:04 в ленте не
-  // было ни одной заявки вещателей — 273 трансляции только из EPG, ноль
-  // подтверждённых обоими источниками, и ни слова о том, что случилось.
-  if (!answered) {
-    onProgress(`Вещатели не ответили (${asked} стран) — попробую в следующий раз`);
-    return byCountry;
-  }
-
-  store.writeJson(stationsPath(), {
-    at: Date.now(),
-    asked,
-    answered, // для диагностики: сколько стран реально ответило
-    byCountry: [...byCountry].map(([c, per]) => [c, [...per]]),
-  });
-  return byCountry;
-}
-
 /**
  * Пересборка сетки — «полная» по смыслу, но не по работе: каждый шаг сперва
  * спрашивает, изменилось ли то, от чего он зависит.
@@ -121,29 +82,20 @@ async function stations(fixtureIds, countries, onProgress) {
 async function run(config, onProgress = () => {}) {
   const { channels, epgUrl: fromPlaylist } = await playlist.load(config.playlistPath);
   const epgUrl = config.epgUrl || fromPlaylist;
-  if (!epgUrl) throw new Error('EPG-фид не найден: нет url-tvg в плейлисте и epgUrl в конфиге');
 
   teams.ensureFile();
 
-  onProgress('Скачиваю расписание турниров…');
-  const fixtures = (await fotmob.fixtures(DAYS_BACK, DAYS_FORWARD, onProgress, config.disabledCompetitions))
-    // Только живое и предстоящее — прошлые результаты не то, ради чего это всё.
-    .filter((f) => f.status !== 'finished');
-
-  // Сеть вещателей идёт ДО потока, и это единственное место, где порядок
-  // продиктован границей потоков, а не предметной областью: `tvlistings`
-  // ходит через `net.fetch` стека Chromium, которого в потоке нет, а отсев
-  // заявок обязан жить рядом с разобранным EPG — фильтрам нужно знать, что
-  // реально шло на канале.
-  let stationsByCountry = new Map();
-  try {
-    const countries = [...new Set(channels.map((c) => c.country).filter(Boolean))];
-    stationsByCountry = await stations(fixtures.map((f) => f.id), countries, onProgress);
-  } catch (err) {
-    // Один отвалившийся источник не должен ронять весь синк — сетка соберётся
-    // по одному лишь поиску в заголовках EPG.
-    onProgress(`Вещатели недоступны: ${err.message}`);
+  onProgress('Загружаю матчи и телеканалы с LiveOnSat…');
+  const { fixtures, stationsByCountry, warning } =
+    await liveonsat.schedule(DAYS_FORWARD, config.disabledCompetitions);
+  if (!fixtures.length && !warning) {
+    const empty = { v: GUIDE_FORMAT, generatedAt: Date.now(), events: [],
+      stats: { fixtures: 0, events: 0, broadcasts: 0, epgSkipped: true } };
+    store.writeJson(guidePath(), empty);
+    return empty;
   }
+  const warnings = warning ? [warning] : [];
+  const aliases = teams.load();
 
   // Сохранённое отдаём этапу ЦЕЛИКОМ, вместе с версией фида и отпечатком
   // каналов: годность проверяет он, потому что только он знает версию после
@@ -158,13 +110,8 @@ async function run(config, onProgress = () => {}) {
       fixtures,
       cachedLinks: savedLinks?.v === LINKS_FORMAT ? savedLinks : null,
       stationsByCountry,
-      aliases: teams.load(),
+      aliases,
     }, onProgress);
-
-  store.writeJson(linksPath(), {
-    v: LINKS_FORMAT, feedVersion, channelsKey, matcherKey, savedAt: Date.now(), byFixture: links,
-  });
-  teams.recordCandidates(candidates);
 
   // --- сборка сетки --------------------------------------------------------
   // Несколько записей плейлиста могут делить один tvg-id (варианты качества),
@@ -219,27 +166,33 @@ async function run(config, onProgress = () => {}) {
     broadcasts.sort((a, b) => rank(a) - rank(b));
 
     if (!broadcasts.length) continue;
+    const end = estimatedEnd(f.start, broadcasts);
+    if (end <= Date.now()) continue;
     events.push({
       id: f.id,
       tournament: f.competition,
-      tournamentLogo: f.competitionLogo,
-      tournamentColor: f.competitionColor,
       home: f.home,
       away: f.away,
-      homeShort: f.homeShort,
-      awayShort: f.awayShort,
-      homeLogo: f.homeLogo,
-      awayLogo: f.awayLogo,
-      homeScore: f.homeScore,
-      awayScore: f.awayScore,
       start: f.start,
-      status: f.status,
-      clock: f.clock,
+      end,
       broadcasts,
     });
   }
   events.sort((a, b) => a.start - b.start);
 
+  if (stageStats.warning) warnings.push(stageStats.warning);
+  const cutoff = Date.now() - liveonsat.MATCH_MAX_MS;
+  if (!events.length && warnings.length && (fixtures.length || warning)
+    && cached()?.events.some((e) => e.start > cutoff)) {
+    throw new Error(warnings.join(' · '));
+  }
+  if (!stageStats.epgUnavailable) {
+    store.writeJson(linksPath(), {
+      v: LINKS_FORMAT, feedVersion, channelsKey, matcherKey, savedAt: Date.now(), byFixture: links,
+    });
+  }
+  teams.recordCandidates(candidates);
+  stageStats.warning = warnings.join(' · ') || null;
   const guide = {
     v: GUIDE_FORMAT,
     generatedAt: Date.now(),
@@ -252,35 +205,12 @@ async function run(config, onProgress = () => {}) {
 
 const countBroadcasts = (events) => events.reduce((n, e) => n + e.broadcasts.length, 0);
 
-/**
- * Дешёвый спутник run(): освежает счёт, статус и минуту у матчей, которые уже
- * начались и ещё не завершены. Не трогает ни турниры списком, ни EPG. У
- * матча, который ещё не начался, нет ни одного сетевого запроса — его `start`
- * говорит всё, что нужно знать, до самого удара по мячу.
- */
-async function refreshScores(guide) {
-  const now = Date.now();
-  const targets = guide.events.filter((e) => e.start <= now && e.status !== 'finished');
-  if (!targets.length) return guide;
-
-  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
-    await Promise.all(targets.slice(i, i + BATCH_SIZE).map(async (e) => {
-      const fresh = await fotmob.matchStatus(e.id);
-      if (!fresh) return;
-      e.status = fresh.status;
-      e.homeScore = fresh.homeScore;
-      e.awayScore = fresh.awayScore;
-      e.clock = fresh.clock;
-    }));
-  }
-
-  // То же правило «только живое и предстоящее», что и в run(): завершившийся
-  // матч уходит сразу, а не висит до следующего полного синка.
-  guide.events = guide.events.filter((e) => e.status !== 'finished');
-  guide.stats.events = guide.events.length;
-  guide.stats.broadcasts = countBroadcasts(guide.events);
-  store.writeJson(guidePath(), guide);
-  return guide;
+// Окончание берём из программы, где найдены обе команды. Короткие
+// анонсы и многочасовые студийные блоки не определяют длительность матча.
+function estimatedEnd(start, broadcasts) {
+  const stops = broadcasts.map((b) => b.epg?.stop)
+    .filter((stop) => stop >= start + 105 * 60000 && stop <= start + liveonsat.MATCH_MAX_MS);
+  return stops.length ? Math.max(...stops) : start + 120 * 60000;
 }
 
-module.exports = { run, refreshScores, cached };
+module.exports = { run, cached, estimatedEnd };

@@ -38,7 +38,26 @@ async function run(input, onProgress = () => {}) {
   const { epgUrl, cacheRoot, channels, fixtures, cachedLinks, stationsByCountry, aliases } = input;
   store.setRoot(cacheRoot);
 
-  const { rows, feedVersion, channelsKey, stats: epgStats } = await epgIndex.get(epgUrl, channels, onProgress);
+  let index;
+  try {
+    if (epgUrl) index = await epgIndex.get(epgUrl, channels, onProgress);
+  } catch (err) {
+    if (!stationsByCountry?.size) throw err;
+  }
+  // Даже без XMLTV можно показать каналы из ТВ-гида. Сохранять такие
+  // пустые связи под версией предыдущего фида нельзя.
+  if (!index) {
+    const extraBroadcasts = broadcasters.claimsFromStations(stationsByCountry || new Map(), channels, fixtures);
+    broadcasters.dropUnsound(extraBroadcasts, fixtures, () => false, () => false);
+    if (!extraBroadcasts.size && fixtures.length) {
+      throw new Error('EPG недоступен, в ТВ-гиде не нашлось каналов плейлиста');
+    }
+    return {
+      links: {}, extraBroadcasts, candidates: new Map(),
+      stats: { epgUnavailable: true, warning: 'EPG недоступен, каналы только по LiveOnSat' },
+    };
+  }
+  const { rows, feedVersion, channelsKey, stats: epgStats } = index;
 
   // Разобранный фид, в котором нет НИ ОДНОЙ передачи на каналах плейлиста, —
   // это почти наверняка чужой EPG: у него другая схема `tvg-id`. Молчать об
@@ -78,7 +97,7 @@ async function run(input, onProgress = () => {}) {
   // Проверка была потеряна при переносе этапа в рабочий поток, и это стоило
   // живого сбоя: пользователь сменил источник, фид перекачался, индекс
   // построился заново — а связи взялись готовыми от прежнего фида. Все
-  // трансляции в ленте стали «только FotMob», потому что переиспользовался
+  // трансляции в ленте стали «только ТВ-гид», потому что переиспользовался
   // мусор. Внешне это выглядело как «EPG перестал работать», хотя
   // сопоставление было исправно и с нуля находило 51 связь против 2 в кэше.
   //
@@ -163,12 +182,6 @@ async function run(input, onProgress = () => {}) {
     feedVersion,
     channelsKey,
     matcherKey,
-    // Map переносится структурным клонированием как есть, с ключами любого
-    // типа; обычный объект привёл бы их к строкам. Сегодня id матчей у FotMob
-    // строковые (проверено у источника), так что объект сработал бы тоже, —
-    // Map оставлен ради независимости от типа: смени источник его на одной из
-    // сторон, объект молча схлопнул бы ключи, и ни один матч не нашёлся бы,
-    // не выдав при этом ни единой ошибки.
     extraBroadcasts: claims,
     candidates,
     stats: { epgProgrammes: epgStats.total, indexReused: epgStats.reused, matched, reusedLinks, warning },

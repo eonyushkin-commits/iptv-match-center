@@ -10,7 +10,7 @@
   /* Три цвета надёжности трансляции — см. .chip ниже. */
   --ok: #4ec97f;
   --epg: #58a6ff;
-  --fotmob: #a371f7;
+  --listing: #a371f7;
   --accent: var(--line);
 }
 
@@ -154,7 +154,24 @@ html, body {
 }
 .league span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.crest { width: 16px; height: 16px; object-fit: contain; flex: none; }
+.team-mark, .crest {
+  flex: none;
+  width: 23px;
+  height: 23px;
+}
+.crest { object-fit: contain; }
+.team-mark {
+  position: relative;
+  line-height: 23px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--panel);
+  border-radius: 4px;
+}
+.team-mark .crest { position: absolute; inset: 0; opacity: 0; }
+
 
 .badge {
   flex: none;
@@ -210,15 +227,13 @@ html, body {
 
 /* Происхождение связи видно прямо на чипе — ЦВЕТОМ:
 
-     зелёный   — телепрограмма канала и данные FotMob сошлись. Единственное,
+     зелёный   — телепрограмма канала и данные ТВ-гида сошлись. Единственное,
                  что здесь вообще можно назвать проверенным; только у него
                  остался ещё и значок.
      синий     — только телепрограмма канала. Она бывает и неверна: живой
                  разбор нашёл фид, уверенно назвавший матч на каналах, где
                  шли ралли и другая игра.
-     сиреневый — только права по версии FotMob. Источник отвечает на уровне
-                 правообладателя, а не «какой канал в какую минуту», и
-                 телепрограмма это не подтверждает — опровергнуть было нечем.
+     сиреневый — трансляция есть только в ТВ-гиде.
 
    Значки `·`/`?` у двух слабых состояний и пунктир у сиреневого убраны по
    просьбе пользователя: цвет и легенда под фильтрами справляются, а лента
@@ -237,7 +252,7 @@ html, body {
   background: rgba(88, 166, 255, 0.1);
 }
 
-.chip.is-fotmob {
+.chip.is-listing {
   border-color: rgba(163, 113, 247, 0.45);
   background: rgba(163, 113, 247, 0.08);
 }
@@ -255,9 +270,9 @@ html, body {
   border-color: var(--epg);
   background: rgba(88, 166, 255, 0.22);
 }
-.chip.is-fotmob:hover,
-.chip.is-fotmob:focus-visible {
-  border-color: var(--fotmob);
+.chip.is-listing:hover,
+.chip.is-listing:focus-visible {
+  border-color: var(--listing);
   background: rgba(163, 113, 247, 0.2);
 }
 .chip:focus-visible { outline: none; }
@@ -283,7 +298,7 @@ html, body {
 }
 .legend .l-confirmed { background: var(--ok); }
 .legend .l-epg { background: var(--epg); }
-.legend .l-fotmob { background: var(--fotmob); }
+.legend .l-listing { background: var(--listing); }
 
 .diag {
   padding: 7px 12px;
