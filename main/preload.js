@@ -1,9 +1,8 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
-const { crestUrl } = require('./crests');
 
 contextBridge.exposeInMainWorld('api', {
-  crestUrl,
+  logo: (league, club, backup) => ipcRenderer.invoke('logo:load', league, club, backup),
   cachedGuide: () => ipcRenderer.invoke('guide:cached'),
   playlistStatus: () => ipcRenderer.invoke('playlist:status'),
   sync: () => ipcRenderer.invoke('guide:sync'),

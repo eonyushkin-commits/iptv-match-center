@@ -114,6 +114,8 @@ function start() {
   } catch (err) {
     console.error('подготовка данных не удалась:', err.message);
   }
+  const loadLogo = require('./footy').createLogos();
+  ipcMain.handle('logo:load', (_event, league, club, backup) => loadLogo(league, club, backup));
   createWindow();
   updates.start();
   app.on('activate', () => {
