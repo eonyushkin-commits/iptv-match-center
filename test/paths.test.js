@@ -1,53 +1,47 @@
 'use strict';
-// Папка наших данных не должна совпадать с той, которую Chromium считает
-// своей. Он держит дисковый HTTP-кэш в `userData/Cache`, а пути на Windows
-// регистронезависимы — поэтому `userData/cache` это ТА ЖЕ папка, и Chromium
-// вычищает оттуда наши файлы при своей уборке. В предыдущем проекте это
-// выглядело как «расписание сбросилось после перезапуска», «EPG качается
-// заново каждый запуск» и пропадающее избранное, причём воспроизводилось
-// только на собранном приложении: в dev-режиме файлы лежат в папке проекта.
-//
-// Проверяется по исходнику, а не через require: paths.js тянет `electron`
-// первой строкой и вне Electron не загружается. Зато ловится ровно то, что
-// нужно, — имя папки, выбранное в коде.
-const { test, describe } = require('node:test');
-const assert = require('node:assert');
-const fs = require('node:fs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
 const path = require('node:path');
+const os = require('node:os');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'main', 'paths.js'), 'utf8');
-const STORE_SRC = fs.readFileSync(path.join(__dirname, '..', 'main', 'store.js'), 'utf8');
-
-// Каталоги, которые Chromium/Electron создают внутри userData сами.
-const RESERVED = [
-  'cache', 'code cache', 'gpucache', 'dawngraphitecache', 'dawnwebgpucache',
-  'network', 'local storage', 'session storage', 'shared dictionary',
-  'blob_storage', 'databases', 'indexeddb', 'service worker', 'partitions',
-];
-
-describe('папка данных не пересекается с кэшем Chromium', () => {
-  const m = SRC.match(/const dataRoot = path\.join\(dataDir, '([^']+)'\)/);
-
-  test('имя папки данных читается из исходника', () => {
-    assert.ok(m, 'не найдено определение dataRoot — проверь, не переименовали ли его');
+// Подставляем только сведения о запуске Electron. Расчёт путей выполняет приложение.
+const userData = path.join(os.tmpdir(), 'Матч центр');
+const root = path.resolve(__dirname, '..');
+function loadPaths(t, isPackaged) {
+  const electron = require.resolve('electron');
+  const paths = require.resolve('../main/paths');
+  const app = { isPackaged, getPath(name) {
+    assert.equal(name, 'userData');
+    return userData;
+  } };
+  const previous = require.cache[electron];
+  require.cache[electron] = { loaded: true, exports: { app } };
+  t.after(() => {
+    delete require.cache[paths];
+    if (previous) require.cache[electron] = previous;
+    else delete require.cache[electron];
   });
+  return require(paths);
+}
 
-  test('это не один из служебных каталогов Chromium', () => {
-    assert.ok(
-      !RESERVED.includes(m[1].toLowerCase()),
-      `папка данных названа «${m[1]}», а её создаёт и чистит сам Chromium — он удалит наши файлы`,
-    );
-  });
+test('установленная версия хранит данные отдельно от Chromium Cache', (t) => {
+  const paths = loadPaths(t, true);
+  assert.equal(paths.dataRoot, path.join(userData, 'data'));
+  assert.equal(paths.configPath, path.join(userData, 'config.json'));
+});
 
-  test('значение по умолчанию в store.js — тоже не занятое имя', () => {
-    const d = STORE_SRC.match(/let root = path\.join\(__dirname, '\.\.', '([^']+)'\)/);
-    assert.ok(d, 'не найдено значение root по умолчанию');
-    assert.ok(!RESERVED.includes(d[1].toLowerCase()), `значение по умолчанию «${d[1]}» занято Chromium`);
-  });
+test('в режиме разработки данные остаются внутри проекта', (t) => {
+  const paths = loadPaths(t, false);
+  assert.equal(paths.dataRoot, path.join(root, 'data'));
+  assert.equal(paths.configPath, path.join(root, 'config.json'));
+});
 
-  test('сравнение регистронезависимое — на Windows «cache» и «Cache» одно и то же', () => {
-    for (const bad of ['cache', 'Cache', 'CACHE', 'GPUCache']) {
-      assert.ok(RESERVED.includes(bad.toLowerCase()), `«${bad}» должно считаться занятым именем`);
-    }
-  });
+test('хранилище по умолчанию использует каталог data', () => {
+  assert.equal(require('../main/store').root, path.join(root, 'data'));
+});
+
+test('относительный путь к плейлисту считается от папки настроек', (t) => {
+  const paths = loadPaths(t, true);
+  assert.equal(paths.resolvePlaylist('tv.m3u'), path.join(userData, 'tv.m3u'));
+  assert.equal(paths.resolvePlaylist('https://example.invalid/tv'), 'https://example.invalid/tv');
 });

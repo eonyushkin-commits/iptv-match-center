@@ -226,6 +226,37 @@ test('первое обновление заменяет старый огран
   assert.deepEqual(tv.settingsGroups()['Другие турниры'], ['English League One', 'Saudi Pro League']);
 });
 
+test('после тайм-аута повторяем только основное расписание и завершаем синхронизацию', async (t) => {
+  const { config, fetch } = setup(t);
+  const messages = [];
+  fetch.mock.mockImplementationOnce(async () => { throw new DOMException('timeout', 'TimeoutError'); });
+  const guide = await sync.run(config, text => messages.push(text));
+  assert.equal(guide.events.length, 1);
+  assert.ok(messages.some(text => text.includes('Повторно')));
+  const calls = fetch.mock.calls;
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].arguments[0], calls[3].arguments[0]);
+  assert.notEqual(calls[0].arguments[1].signal, calls[3].arguments[1].signal);
+});
+
+test('при тайм-ауте берём доступный кэш сразу, с просроченным делаем только две попытки', async (t) => {
+  const { config, fetch, file } = setup(t);
+  const original = await sync.run(config);
+  const saved = store.readJson(file);
+  saved.at -= 4 * HOUR;
+  store.writeJson(file, saved);
+  fetch.mock.mockImplementation(async () => { throw new DOMException('timeout', 'TimeoutError'); });
+  const fallback = await sync.run(config);
+  assert.deepEqual(fallback.events, original.events);
+  assert.match(fallback.stats.warning, /из кэша/);
+  assert.equal(fetch.mock.callCount(), 4);
+  saved.at -= 24 * HOUR;
+  store.writeJson(file, saved);
+  await assert.rejects(sync.run(config), /LiveOnSat не ответил вовремя после двух попыток/);
+  assert.equal(fetch.mock.callCount(), 6);
+  assert.deepEqual(sync.cached(), fallback);
+});
+
 test('кэш переживает сбой, через сутки используем последнюю сетку без перезаписи', async (t) => {
   const { config, fetch, file } = setup(t);
   const guide = await sync.run(config);
@@ -252,6 +283,7 @@ test('старый кэш без турниров и HTTP 403 не обнуля�
   store.writeJson(path.join(store.root, 'guide.json'), saved);
   fetch.mock.mockImplementation(async () => new Response(null, { status: 403 }));
   await assert.rejects(sync.run(config), /LiveOnSat.*403/);
+  assert.equal(fetch.mock.callCount(), 3);
   assert.deepEqual(sync.cached(), saved);
   assert.deepEqual(store.readJson(file), old);
 });
