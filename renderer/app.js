@@ -117,6 +117,61 @@ function chipFor(event, broadcast) {
   return chip;
 }
 
+const crestCache = new Map();
+const crestSample = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+
+function smoothCrest(img) {
+  const size = Math.round(23 * window.devicePixelRatio);
+  const key = size + ':' + img.src;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  canvas.className = 'crest';
+  canvas.setAttribute('aria-hidden', 'true');
+  const ctx = canvas.getContext('2d');
+  if (!ctx || !crestSample) return img;
+  let pixels = crestCache.get(key);
+  if (!pixels) {
+    // Рисуем SVG в 8 раз крупнее и усредняем цвет с учётом прозрачности.
+    const factor = 8;
+    const side = size * factor;
+    if (crestSample.canvas.width !== side || crestSample.canvas.height !== side) {
+      crestSample.canvas.width = crestSample.canvas.height = side;
+    }
+    crestSample.clearRect(0, 0, side, side);
+    const scale = side / Math.max(img.naturalWidth, img.naturalHeight);
+    const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+    crestSample.drawImage(img, (side - w) / 2, (side - h) / 2, w, h);
+    const src = crestSample.getImageData(0, 0, side, side).data;
+    pixels = ctx.createImageData(size, size);
+    const dst = pixels.data;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        let r = 0, g = 0, b = 0, alpha = 0;
+        for (let j = 0; j < factor; j++) {
+          let i = ((y * factor + j) * side + x * factor) * 4;
+          for (let k = 0; k < factor; k++, i += 4) {
+            const a = src[i + 3];
+            r += src[i] * a;
+            g += src[i + 1] * a;
+            b += src[i + 2] * a;
+            alpha += a;
+          }
+        }
+        if (!alpha) continue;
+        const offset = (y * size + x) * 4;
+        dst[offset] = r / alpha;
+        dst[offset + 1] = g / alpha;
+        dst[offset + 2] = b / alpha;
+        dst[offset + 3] = alpha / (factor * factor);
+      }
+    }
+    if (crestCache.size >= 512) crestCache.delete(crestCache.keys().next().value);
+    crestCache.set(key, pixels);
+  }
+  ctx.putImageData(pixels, 0, 0);
+  return canvas;
+}
+
 function teamMark(tournament, team) {
   const mark = document.createElement('span');
   mark.className = 'team-mark';
@@ -128,9 +183,14 @@ function teamMark(tournament, team) {
     img.className = 'crest';
     img.alt = '';
     img.loading = 'lazy';
+    img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
     // До загрузки и при ошибке остаются инициалы.
-    img.onload = () => mark.replaceWith(img);
+    img.onload = () => {
+      if (!mark.isConnected) return;
+      try { mark.replaceWith(smoothCrest(img)); }
+      catch { mark.replaceWith(img); }
+    };
     img.onerror = () => img.remove();
     mark.append(img);
     img.src = url;
