@@ -68,6 +68,18 @@ test('для настроек используются названия турн
   }
 });
 
+test('кубки Турции видны сразу, вторая Бундеслига появляется вместе с расписанием', async (t) => {
+  setup(t, game({ league: 'Turkiye Cup - 5th Round' })
+    + game({ league: 'Türkiye Super Cup - Semi-Final' })
+    + game({ league: 'German 2. Bundesliga - Week 1' }));
+  const initial = tv.settingsGroups();
+  assert.deepEqual(initial.Türkiye, ['Türkiye Süper Lig', 'Türkiye Cup', 'Türkiye Super Cup']);
+  assert.ok(!Object.values(initial).flat().includes('German 2. Bundesliga'));
+
+  await tv.schedule(6);
+  assert.deepEqual(tv.settingsGroups()['Другие турниры'], ['German 2. Bundesliga']);
+});
+
 test('станции привязаны к своей игре, повторы и интернет-сервисы отсекаются', () => {
   const rows = tv.parse(game({ stations: ['Sky Sports Tennis HD', 'Canal+ Extra 7 Polska HD',
     'Sky Sport 3 NZ HD', 'Sky Sports+ [via APP]', 'Sky Go UK [online]', 'DAZN Portugal ($/geo/R)', 'USA Network HD'] })

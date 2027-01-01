@@ -22,7 +22,7 @@ const competitionGroups = {
     'French Cup (Coupe de France)', 'French Super Cup (Trophée des Champions)',
   ],
   Germany: [
-    'German 1. Bundesliga', 'German 2. Bundesliga', 'German 1. Bundesliga Play-Off',
+    'German 1. Bundesliga', 'German 1. Bundesliga Play-Off',
     'German Cup (DFB-Pokal)', 'German Super Cup',
   ],
   Italy: ['Italian Serie A', 'Italian Cup (Coppa Italia)', 'Italian Super Cup (Supercoppa)'],
@@ -34,7 +34,7 @@ const competitionGroups = {
   ],
   Scotland: ['Scottish Premiership'],
   Spain: ['Spanish La Liga (Primera)', 'Spanish Cup (Copa del Rey)', 'Spanish Super Cup'],
-  Türkiye: ['Türkiye Süper Lig'],
+  Türkiye: ['Türkiye Süper Lig', 'Türkiye Cup', 'Türkiye Super Cup'],
   'United States': ['Major League Soccer (MLS)'],
 };
 
