@@ -2,7 +2,7 @@
 const path = require('path');
 const store = require('./store');
 const { decodeEntities } = require('./epg/index');
-const { competitionNames, competitionFor } = require('./competitions');
+const { competitionGroups, competitionNames, competitionFor } = require('./competitions');
 
 const HOUR = 3600000;
 const TTL = 3 * HOUR;
@@ -56,7 +56,7 @@ function parse(html) {
     if (!competition) continue;
 
     const title = block.match(/<div\s+class\s*=\s*["']?fLeft\b[^>]*>([^<>]+)<\/div>/i)?.[1];
-    if (!title || /\((?:w|f)\)|\b(?:women|ladies|youth|U-?\d{2})\b/i.test(title)) continue;
+    if (!title) continue;
     const sides = decodeEntities(title).replace(/&nbsp;|\s+/gi, ' ').trim().split(/\s+v(?:s\.?)?\s+/i);
     if (sides.length !== 2 || !sides[0] || !sides[1]) continue;
     const [home, away] = sides;
@@ -90,8 +90,22 @@ function scheduleUrl(from, to) {
   return 'https://liveonsat.com/2day.php?' + params;
 }
 
-const CACHE_VERSION = 2;
+// В v2 отсутствовали все матчи за пределами встроенного списка турниров.
+const CACHE_VERSION = 3;
 const MATCH_MAX_MS = 150 * 60000;
+const cachePath = () => path.join(store.root, 'stations.json');
+
+function discovered(saved) {
+  return Array.isArray(saved?.competitions) ? saved.competitions : [];
+}
+
+function settingsGroups(disabled = []) {
+  // Даже после удаления кэша отключённый турнир можно включить обратно.
+  const names = new Set([...discovered(store.readJson(cachePath(), null)), ...disabled]);
+  const other = [...names].filter((name) => typeof name === 'string' && name.trim()
+    && !competitionNames.includes(name)).sort((a, b) => a.localeCompare(b, 'en'));
+  return other.length ? { ...competitionGroups, 'Другие турниры': other } : competitionGroups;
+}
 
 function validCache(saved) {
   return saved?.v === CACHE_VERSION && saved.source === 'LiveOnSat' && Number.isFinite(saved.at)
@@ -103,7 +117,7 @@ function validCache(saved) {
 }
 
 async function listings(now, until) {
-  const file = path.join(store.root, 'stations.json');
+  const file = cachePath();
   const saved = store.readJson(file, null);
   const age = validCache(saved) ? now - saved.at : Infinity;
   if (age >= 0 && age < TTL) return { rows: saved.rows };
@@ -124,7 +138,9 @@ async function listings(now, until) {
     throw new Error('LiveOnSat: ' + err.message);
   }
   try {
-    store.writeJson(file, { v: CACHE_VERSION, source: 'LiveOnSat', at: now, rows }, { pretty: false });
+    // Между турами лига может пропасть из расписания на несколько недель.
+    const competitions = [...new Set([...discovered(saved), ...rows.map((row) => row.competition)])];
+    store.writeJson(file, { v: CACHE_VERSION, source: 'LiveOnSat', at: now, competitions, rows }, { pretty: false });
   } catch {
     return { rows, warning: 'Не удалось сохранить расписание ТВ' };
   }
@@ -134,14 +150,13 @@ async function listings(now, until) {
 async function schedule(daysForward, disabledCompetitions = []) {
   const now = Date.now();
   const until = now + daysForward * DAY;
-  const enabled = new Set(competitionNames.filter((name) => !disabledCompetitions.includes(name)));
+  const disabled = new Set(disabledCompetitions);
   const fixtures = [];
   const stationsByCountry = new Map();
-  if (!enabled.size) return { fixtures, stationsByCountry };
   const { rows, warning } = await listings(now, until);
   for (const row of rows) {
     const { id, competition, start, home, away, stations } = row;
-    if (!enabled.has(competition) || start <= now - MATCH_MAX_MS || start > until) continue;
+    if (disabled.has(competition) || start <= now - MATCH_MAX_MS || start > until) continue;
     fixtures.push({ id, competition, home, away, start });
     for (const { country, name } of stations) {
       if (!stationsByCountry.has(country)) stationsByCountry.set(country, new Map());
@@ -154,4 +169,4 @@ async function schedule(daysForward, disabledCompetitions = []) {
   return { fixtures, stationsByCountry, warning };
 }
 
-module.exports = { schedule, parse, scheduleUrl, MATCH_MAX_MS };
+module.exports = { schedule, parse, scheduleUrl, settingsGroups, MATCH_MAX_MS };

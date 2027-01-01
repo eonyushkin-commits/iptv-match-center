@@ -7,7 +7,7 @@ const paths = require('./paths');
 const sync = require('./sync');
 const playlist = require('./playlist');
 const player = require('./player');
-const { competitionGroups } = require('./competitions');
+const { settingsGroups } = require('./liveonsat');
 const { autoUpdater } = require('electron-updater');
 
 let win = null;
@@ -210,12 +210,13 @@ ipcMain.handle('vlc:choose', () => chooseFile('Выберите vlc.exe', 'VLC',
 
 ipcMain.handle('settings:get', () => {
   const raw = store.readJson(paths.configPath, {});
+  const disabledCompetitions = Array.isArray(raw.disabledCompetitions) ? raw.disabledCompetitions : [];
   return {
     playlistPath: raw.playlistPath || '',
     epgUrl: raw.epgUrl || '',
     vlcPath: raw.vlcPath || '',
-    competitionGroups,
-    disabledCompetitions: raw.disabledCompetitions || [],
+    competitionGroups: settingsGroups(disabledCompetitions),
+    disabledCompetitions,
   };
 });
 
