@@ -297,16 +297,49 @@ window.api.onProgress(({ text }) => { el('status').textContent = text; });
 
 /* ---------------- обновление ---------------- */
 
-// Приходит только когда новая версия уже скачана и лежит на диске: установка
-// это выход и подмена файлов, ждать больше нечего. Отдельного состояния
-// «доступно обновление» нет намеренно — тихо докачать в фоне и показать один
-// баннер тише, чем двухшаговое «нашёл… качаю…».
-window.api.onUpdateReady(({ version }) => {
-  el('updateBannerText').textContent = `Доступна версия ${version}`;
-  el('updateBanner').hidden = false;
+function renderUpdate({ currentVersion, status, version, percent, message }) {
+  document.title = 'IPTV Матч-центр ' + currentVersion;
+  el('appVersion').textContent = 'Версия ' + currentVersion;
+  el('updateNotes').textContent = version ? 'Что нового в ' + version : 'Что нового';
+  const text = {
+    idle: '',
+    disabled: 'В режиме разработки обновления отключены',
+    checking: 'Проверяем обновления…',
+    current: 'Установлена последняя версия',
+    downloading: 'Скачиваем ' + version + (percent == null ? '…' : ' · ' + percent + '%'),
+    ready: 'Версия ' + version + ' готова к установке',
+    installing: 'Устанавливаем ' + version + '…',
+    error: message,
+  }[status];
+  el('updateStatus').textContent = text;
+  el('checkUpdate').hidden = !['idle', 'current', 'error'].includes(status);
+
+  const banner = el('updateBanner');
+  banner.hidden = !['downloading', 'ready', 'installing', 'error'].includes(status);
+  banner.dataset.status = status;
+  el('updateBannerText').textContent = text;
+  el('updateInstall').hidden = status !== 'ready';
+  el('updateRetry').hidden = status !== 'error';
+  const bar = el('updateProgress');
+  bar.hidden = status !== 'downloading';
+  if (percent == null) bar.removeAttribute('value');
+  else bar.value = percent;
+}
+
+// Событие может опередить ответ на первоначальный запрос состояния.
+let receivedUpdate = false;
+window.api.onUpdate((state) => {
+  receivedUpdate = true;
+  renderUpdate(state);
+});
+window.api.getUpdate().then((state) => {
+  if (!receivedUpdate) renderUpdate(state);
 });
 
+el('checkUpdate').addEventListener('click', () => window.api.checkUpdate());
+el('updateRetry').addEventListener('click', () => window.api.checkUpdate());
 el('updateInstall').addEventListener('click', () => window.api.installUpdate());
+el('updateNotes').addEventListener('click', () => window.api.openReleaseNotes());
 
 /* ---------------- настройки ---------------- */
 

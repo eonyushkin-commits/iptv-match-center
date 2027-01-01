@@ -1,6 +1,6 @@
 {
   "name": "iptv-match-center",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "private": true,
   "description": "Спортивная телепрограмма поверх IPTV-плейлиста: расписание LiveOnSat + сопоставление с EPG + VLC",
   "license": "MIT",
