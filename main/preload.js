@@ -7,7 +7,9 @@ contextBridge.exposeInMainWorld('api', {
   cachedGuide: () => ipcRenderer.invoke('guide:cached'),
   playlistStatus: () => ipcRenderer.invoke('playlist:status'),
   sync: () => ipcRenderer.invoke('guide:sync'),
-  vlcPlay: (url) => ipcRenderer.invoke('vlc:play', { url }),
+  vlcPlay: (url, eventId, channelId) => ipcRenderer.invoke('vlc:play', { url, eventId, channelId }),
+  vlcCurrent: () => ipcRenderer.invoke('vlc:current'),
+  onVlcPlaying: (cb) => ipcRenderer.on('vlc:playing', (_e, selection) => cb(selection)),
   onProgress: (cb) => ipcRenderer.on('sync:progress', (_e, payload) => cb(payload)),
 
   getSettings: () => ipcRenderer.invoke('settings:get'),

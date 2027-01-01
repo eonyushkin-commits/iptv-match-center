@@ -24,7 +24,7 @@ function fakeChild() {
 /** Плеер с подставленным окружением. `control` по умолчанию отвечает «да»,
  * то есть VLC поднялся и слушает. Размещение окна тоже подставное: настоящее
  * тянет koffi и user32, а здесь нужен лишь факт вызова с нужными границами. */
-function harness({ control = async () => true, onSpawn, findWindow = () => 'HWND' } = {}) {
+function harness({ control = async () => true, onSpawn, onPlaying, findWindow = () => 'HWND' } = {}) {
   const spawned = [];
   const placed = [];
   const player = createPlayer({
@@ -35,6 +35,7 @@ function harness({ control = async () => true, onSpawn, findWindow = () => 'HWND
       return child;
     },
     control,
+    onPlaying,
     allocPort: async () => 45000 + spawned.length,
     wait: async () => {}, // без задержек — тесты не должны ничего ждать
     placer: {
@@ -234,6 +235,78 @@ describe('переключение канала', () => {
     assert.strictEqual(spawns, 1);
     await player.play('vlc.exe', 'b');
     assert.strictEqual(spawns, 2, 'молчащий интерфейс лечится перезапуском');
+  });
+});
+
+describe('отметка воспроизведения', () => {
+  const first = { eventId: 'match1', channelId: 'ch1' };
+  const second = { eventId: 'match2', channelId: 'ch1' };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  test('отмечает только воспроизведение, учитывает паузу, возобновление и остановку', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const changes = [];
+    let status = { state: 'opening', currentplid: 2 };
+    const { player, spawned } = harness({
+      onPlaying: (s) => changes.push(s),
+      control: async (_port, _password, params) => params.command ? true : status,
+    });
+    const step = async (state, currentplid = 2) => {
+      status = { state, currentplid };
+      t.mock.timers.tick(1000);
+      await flush();
+    };
+    await player.play('vlc', 'a', { selection: first });
+    await flush();
+    assert.strictEqual(player.playing(), null);
+    await step('playing');
+    await step('playing');
+    assert.deepStrictEqual(changes, [first]);
+    await step('paused');
+    await step('playing');
+    await step('stopped', -1);
+    await step('playing', 3); // другой файл открыли в самом VLC
+    assert.deepStrictEqual(changes, [first, null, first, null]);
+    await step('playing');
+    spawned[0].child.emit('exit', 0);
+    assert.strictEqual(player.playing(), null);
+    await step('playing');
+    assert.deepStrictEqual(changes, [first, null, first, null, first, null]);
+  });
+
+  test('запоздалый ответ от прежнего матча не меняет отметку', async () => {
+    const changes = [];
+    let finish;
+    const { player } = harness({
+      onPlaying: (s) => changes.push(s),
+      control: async (_port, _password, params) => {
+        if (params.command) return true;
+        if (!finish) return new Promise((resolve) => { finish = resolve; });
+        return { state: 'playing', currentplid: 3 };
+      },
+    });
+    await player.play('vlc', 'a', { selection: first });
+    await player.play('vlc', 'b', { selection: second });
+    finish({ state: 'playing', currentplid: 2 });
+    await flush();
+    assert.strictEqual(player.playing(), second);
+    player.stop();
+    assert.deepStrictEqual(changes, [second, null]);
+  });
+
+  test('если после переключения VLC не запустился, ни один канал не отмечен', async () => {
+    const changes = [];
+    const { player } = harness({
+      onPlaying: (s) => changes.push(s),
+      onSpawn: (child, n) => { if (n === 2) child.exitCode = 1; },
+      control: async (_port, _password, params) => params.command
+        ? params.command !== 'in_play' : { state: 'playing', currentplid: 2 },
+    });
+    await player.play('vlc', 'a', { selection: first });
+    await flush();
+    await assert.rejects(player.play('vlc', 'b', { selection: second }));
+    assert.deepStrictEqual(changes, [first, null]);
+    assert.strictEqual(player.playing(), null);
   });
 });
 

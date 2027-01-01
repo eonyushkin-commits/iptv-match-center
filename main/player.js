@@ -31,23 +31,36 @@ function freePort() {
   });
 }
 
-/** @returns подтвердил ли VLC команду. */
+/** Команде достаточно HTTP-подтверждения. Для опроса читаем состояние. */
 function httpControl(port, password, params) {
   return new Promise((resolve) => {
     const qs = new URLSearchParams(params).toString();
     const req = http.get({
       host: '127.0.0.1',
       port,
-      path: `/requests/status.xml?${qs}`,
+      path: qs ? `/requests/status.xml?${qs}` : '/requests/status.json',
       auth: `:${password}`,
       timeout: 3000,
     }, (res) => {
+      res.on('error', () => resolve(null));
       const ok = res.statusCode >= 200 && res.statusCode < 300;
-      res.resume();
-      res.on('end', () => resolve(ok));
+      if (qs || !ok) {
+        res.on('end', () => resolve(ok));
+        res.resume();
+        return;
+      }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (part) => { body += part; });
+      res.on('end', () => {
+        try {
+          const { state, currentplid } = JSON.parse(body);
+          resolve({ state, currentplid });
+        } catch { resolve(null); }
+      });
     });
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
   });
 }
 
@@ -78,7 +91,46 @@ function createPlayer(deps = {}) {
     show: (h) => require('./win32').showNoActivate(h),
   };
 
-  let current = null; // { child, port, password }
+  let current = null;
+  let playing = null;
+
+  function setPlaying(next) {
+    if (playing === next) return;
+    playing = next;
+    deps.onPlaying?.(next);
+  }
+
+  function clearCurrent() {
+    clearTimeout(current?.timer);
+    current = null;
+    setPlaying(null);
+  }
+
+  // При переключении в том же окне VLC меняется элемент плейлиста.
+  // Старый ответ HTTP не должен заново подсветить предыдущий канал.
+  function track(session, selection) {
+    clearTimeout(current?.timer);
+    current = session;
+    setPlaying(null);
+    if (!selection || !deps.onPlaying) return;
+    let itemId;
+    async function poll() {
+      let status;
+      try {
+        status = await control(session.port, session.password, {});
+      } catch { /* при сбое повторим опрос через секунду */ }
+      if (current !== session) return;
+      if (status?.state === 'playing' && status.currentplid >= 0) {
+        itemId ??= status.currentplid;
+        setPlaying(status.currentplid === itemId ? selection : null);
+      } else {
+        setPlaying(null);
+      }
+      session.timer = setTimeout(poll, 1000);
+      session.timer.unref();
+    }
+    poll();
+  }
 
   /**
    * Запуски строго по одному, в порядке поступления.
@@ -99,6 +151,7 @@ function createPlayer(deps = {}) {
    *   (физические пиксели экрана). Переключение канала окна не трогает — оно
    *   уже в распоряжении пользователя.
    * @param opts.userAgent часть провайдеров отвергает стандартный UA VLC
+   * @param opts.selection идентификаторы матча и канала для отметки в ленте
    */
   function play(vlcPath, url, opts = {}) {
     const next = queue.then(() => playOne(vlcPath, url, opts));
@@ -106,10 +159,16 @@ function createPlayer(deps = {}) {
     return next;
   }
 
-  async function playOne(vlcPath, url, { bounds, userAgent }) {
+  async function playOne(vlcPath, url, { bounds, userAgent, selection }) {
     if (current) {
-      const emptied = await control(current.port, current.password, { command: 'pl_empty' });
-      if (emptied && await control(current.port, current.password, { command: 'in_play', input: url })) return;
+      const { child, port, password } = current;
+      const emptied = await control(port, password, { command: 'pl_empty' });
+      const switched = emptied && current?.child === child
+        && await control(port, password, { command: 'in_play', input: url });
+      if (switched && current?.child === child) {
+        track({ child, port, password }, selection);
+        return;
+      }
       // Интерфейс управления не отвечает: VLC завис, порт перехватили или
       // процесс уже мёртв, а мы об этом ещё не знаем. Раньше на этом всё и
       // заканчивалось — клик по другому каналу молча не делал ничего.
@@ -148,7 +207,7 @@ function createPlayer(deps = {}) {
     // переносят или он лежит на отключённом сетевом диске.
     let spawnError = null;
     child.on('error', (err) => { spawnError = err; });
-    child.on('exit', () => { if (current?.child === child) current = null; });
+    child.on('exit', () => { if (current?.child === child) clearCurrent(); });
 
     // Готовность — по ОТВЕТУ HTTP-интерфейса, а не по появлению окна в списке
     // окон ОС. Предыдущий проект искал окно через EnumWindows/koffi: это
@@ -168,7 +227,8 @@ function createPlayer(deps = {}) {
         throw new Error('VLC завершился сразу после запуска — проверьте путь в «Настройках»');
       }
       if (await control(port, password, { command: 'status' })) {
-        current = { child, port, password };
+        if (child.exitCode !== null || child.signalCode !== null) break;
+        track({ child, port, password }, selection);
         if (bounds) await placeWindow(child.pid, bounds);
         return;
       }
@@ -221,11 +281,12 @@ function createPlayer(deps = {}) {
 
   function stop() {
     if (!current) return;
-    try { current.child.kill(); } catch { /* уже мёртв */ }
-    current = null;
+    const { child } = current;
+    clearCurrent();
+    try { child.kill(); } catch { /* уже мёртв */ }
   }
 
-  return { play, stop, isRunning: () => current !== null };
+  return { play, stop, isRunning: () => current !== null, playing: () => playing };
 }
 
 module.exports = { createPlayer, findVlcPath };
