@@ -79,9 +79,28 @@ const KIND = {
 
 const kindOf = (b) => (b.sources.length > 1 ? KIND.confirmed : (b.epg ? KIND.epg : KIND.listing));
 
+// Один канал встречается у нескольких матчей. Подсвечиваем только ту
+// пару, с которой открыли VLC, в том числе после пересборки ленты.
+let playing;
+function markPlaying(selection) {
+  playing = selection;
+  const list = el('list');
+  list.querySelector('.chip[aria-current]')?.removeAttribute('aria-current');
+  if (!playing) return;
+  const card = list.querySelector(`.card[data-event-id="${CSS.escape(playing.eventId)}"]`);
+  const chip = card?.querySelector(`.chip[data-channel-id="${CSS.escape(playing.channelId)}"]`);
+  chip?.setAttribute('aria-current', 'true');
+}
+
+window.api.onVlcPlaying(markPlaying);
+window.api.vlcCurrent().then((selection) => {
+  if (playing === undefined) markPlaying(selection);
+});
+
 function chipFor(event, broadcast) {
   const chip = document.createElement('button');
   chip.className = 'chip';
+  chip.dataset.channelId = broadcast.channelId;
   const kind = kindOf(broadcast);
   chip.classList.add(kind.cls);
 
@@ -145,6 +164,7 @@ const ACCENTS = ['#7eb2fb', '#e9a1be', '#60c6ab', '#bc9bf4', '#edb06f', '#72c7e4
 function matchCard(event, live) {
   const card = document.createElement('article');
   card.className = 'card';
+  card.dataset.eventId = event.id;
   if (live) card.classList.add('is-live');
   // Выбор цвета зависит только от названия турнира.
   const hash = [...event.tournament].reduce((sum, ch) => sum + ch.codePointAt(0), 0);
@@ -184,7 +204,7 @@ async function play(event, broadcast) {
   const stream = broadcast?.streams[0];
   if (!stream) return;
   showDiag(`Запускаю ${broadcast.name}…`);
-  const res = await window.api.vlcPlay(stream.url);
+  const res = await window.api.vlcPlay(stream.url, event.id, broadcast.channelId);
   showDiag(res.ok ? '' : `Не удалось запустить VLC: ${res.error}`);
 }
 
@@ -223,6 +243,7 @@ function render() {
   const upcoming = all.filter((e) => e.start > renderedAt);
   if (filter !== 'upcoming' && live.length) list.append(section('Сейчас в эфире', live, true));
   if (filter !== 'live' && upcoming.length) list.append(section('Предстоящие', upcoming));
+  markPlaying(playing);
   if (!list.children.length) {
     const p = document.createElement('p');
     p.className = 'empty';

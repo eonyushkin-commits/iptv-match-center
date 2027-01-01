@@ -11,7 +11,9 @@ const { settingsGroups } = require('./liveonsat');
 const { createUpdates } = require('./updates');
 
 let win = null;
-const vlc = player.createPlayer();
+const vlc = player.createPlayer({
+  onPlaying: (selection) => sendToWindow('vlc:playing', selection),
+});
 
 const GUIDE_WIDTH = 440;
 
@@ -245,13 +247,17 @@ ipcMain.handle('update:notes', () => {
   return shell.openExternal('https://github.com/eonyushkin-commits/iptv-match-center/releases/tag/v' + tag);
 });
 
-ipcMain.handle('vlc:play', async (_e, { url }) => {
+ipcMain.handle('vlc:current', () => vlc.playing());
+ipcMain.handle('vlc:play', async (_e, { url, eventId, channelId }) => {
   const vlcPath = player.findVlcPath(config().vlcPath);
   if (!vlcPath) {
     return { ok: false, error: 'VLC не найден. Установите VLC или укажите путь в «Настройках»' };
   }
   try {
-    await vlc.play(vlcPath, url, { bounds: vlcTargetBounds(), userAgent: config().streamUserAgent });
+    await vlc.play(vlcPath, url, {
+      bounds: vlcTargetBounds(), userAgent: config().streamUserAgent,
+      selection: { eventId, channelId },
+    });
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err.message };
