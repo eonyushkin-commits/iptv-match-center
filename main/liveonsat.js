@@ -99,12 +99,63 @@ function discovered(saved) {
   return Array.isArray(saved?.competitions) ? saved.competitions : [];
 }
 
+const categories = [
+  { page: 'womens-televised-football.php', label: 'Женские турниры' },
+  { page: 'international-underage-all-football.php', label: 'Молодёжные турниры' },
+];
+const categoryPath = (page) => path.join(store.root, page.replace(/\.php$/, '.json'));
+
+function readCategory(page) {
+  const saved = store.readJson(categoryPath(page), null);
+  if (Number.isFinite(saved?.at) && Array.isArray(saved.names) && saved.names.length
+    && saved.names.every((name) => typeof name === 'string' && name.trim())) return saved;
+  return { names: [] };
+}
+
+function cachedExclusions() {
+  return new Set(categories.flatMap(({ page }) => readCategory(page).names));
+}
+
+async function fetchRows(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return parse(await res.text());
+}
+
+async function categoryNames({ page, label }, now) {
+  const saved = readCategory(page);
+  const age = now - saved.at;
+  if (age >= 0 && age < TTL) return saved;
+  let rows;
+  try {
+    rows = await fetchRows('https://liveonsat.com/' + page);
+  } catch {
+    const status = saved.names.length ? 'список из кэша' : 'фильтр временно недоступен';
+    return { names: saved.names, warning: label + ' — ' + status };
+  }
+  // Между турами и в межсезонье на вкладке могут отсутствовать целые лиги.
+  const names = [...new Set([...saved.names, ...rows.map((row) => row.competition)])];
+  try {
+    store.writeJson(categoryPath(page), { at: now, names });
+  } catch {
+    return { names, warning: label + ' — не удалось сохранить список' };
+  }
+  return { names };
+}
+
 function settingsGroups(disabled = []) {
+  const excluded = cachedExclusions();
+  const groups = {};
+  for (const [country, tournaments] of Object.entries(competitionGroups)) {
+    const visible = tournaments.filter((name) => !excluded.has(name));
+    if (visible.length) groups[country] = visible;
+  }
   // Даже после удаления кэша отключённый турнир можно включить обратно.
   const names = new Set([...discovered(store.readJson(cachePath(), null)), ...disabled]);
   const other = [...names].filter((name) => typeof name === 'string' && name.trim()
-    && !competitionNames.includes(name)).sort((a, b) => a.localeCompare(b, 'en'));
-  return other.length ? { ...competitionGroups, 'Другие турниры': other } : competitionGroups;
+    && !excluded.has(name) && !competitionNames.includes(name)).sort((a, b) => a.localeCompare(b, 'en'));
+  if (other.length) groups['Другие турниры'] = other;
+  return groups;
 }
 
 function validCache(saved) {
@@ -125,9 +176,7 @@ async function listings(now, until) {
   try {
     // Запас в конце покрывает TTL и смену даты в часовом поясе сайта.
     const url = scheduleUrl(now - MATCH_MAX_MS, until + TTL + 2 * HOUR);
-    const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    rows = parse(await res.text());
+    rows = await fetchRows(url);
     if (!rows.some((row) => row.start > now - MATCH_MAX_MS && row.start <= until + TTL + DAY)) {
       throw new Error('нет матчей в запрошенном периоде');
     }
@@ -153,7 +202,12 @@ async function schedule(daysForward, disabledCompetitions = []) {
   const disabled = new Set(disabledCompetitions);
   const fixtures = [];
   const stationsByCountry = new Map();
-  const { rows, warning } = await listings(now, until);
+  const [guide, ...lists] = await Promise.all([
+    listings(now, until), ...categories.map((category) => categoryNames(category, now)),
+  ]);
+  const { rows } = guide;
+  for (const list of lists) for (const name of list.names) disabled.add(name);
+  const warning = [guide, ...lists].map((result) => result.warning).filter(Boolean).join(' · ') || undefined;
   for (const row of rows) {
     const { id, competition, start, home, away, stations } = row;
     if (disabled.has(competition) || start <= now - MATCH_MAX_MS || start > until) continue;
@@ -169,4 +223,4 @@ async function schedule(daysForward, disabledCompetitions = []) {
   return { fixtures, stationsByCountry, warning };
 }
 
-module.exports = { schedule, parse, scheduleUrl, settingsGroups, MATCH_MAX_MS };
+module.exports = { schedule, parse, scheduleUrl, settingsGroups, cachedExclusions, MATCH_MAX_MS };

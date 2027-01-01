@@ -37,8 +37,13 @@ function setup(t, html = game()) {
   const stamp = new Date(start).toISOString().replace(/\D/g, '').slice(0, 14);
   const xml = `<tv><programme channel="ch1" start="${stamp} +0000"><title>Coventry City - Brentford</title></programme></tv>`;
   fs.writeFileSync(feed.cachePath(epgUrl), zlib.gzipSync(xml));
-  const fetch = t.mock.method(global, 'fetch', async () => new Response(html));
-  return { config: { playlistPath, epgUrl }, file: path.join(dir, 'stations.json'), fetch };
+  const pages = {
+    '/2day.php': html,
+    '/womens-televised-football.php': game({ league: 'Australian W-League - Week 5' }),
+    '/international-underage-all-football.php': game({ league: 'English PL 2' }),
+  };
+  const fetch = t.mock.method(global, 'fetch', async (url) => new Response(pages[new URL(url).pathname]));
+  return { config: { playlistPath, epgUrl }, file: path.join(dir, 'stations.json'), fetch, pages };
 }
 
 test('граница года, даты UTC и исключение перенесённых матчей', () => {
@@ -104,11 +109,11 @@ test('id не зависит от порядка, станции объедин�
   assert.notEqual(a[0].id, tv.parse(game({ time: start + HOUR }))[0].id);
 });
 
-test('один запрос за расписанием и каналами, затем используются кэши ТВ и EPG', async (t) => {
+test('три страницы LiveOnSat загружаются один раз, затем используются кэши ТВ и EPG', async (t) => {
   const { config, fetch } = setup(t);
   const first = await sync.run(config);
   const second = await sync.run(config);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 3);
   assert.equal(new URL(fetch.mock.calls[0].arguments[0]).hostname, 'liveonsat.com');
   assert.equal(second.stats.reusedLinks, 1);
   assert.deepEqual(second.events, first.events);
@@ -130,11 +135,11 @@ test('настройки фильтруют уже сохранённое рас
   const { config, fetch } = setup(t, game() + game({ title: 'Juventus v Milan', league: 'Italian Serie A' }));
   const off = await tv.schedule(6, competitionNames);
   assert.equal(off.fixtures.length, 0);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 3);
   assert.equal((await tv.schedule(6, ['Italian Serie A'])).fixtures[0].competition, 'English Premier League');
   assert.equal((await tv.schedule(6, ['English Premier League'])).fixtures[0].competition, 'Italian Serie A');
   assert.equal((await sync.run({ ...config, disabledCompetitions: ['English Premier League', 'Italian Serie A'] })).events.length, 0);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 3);
 });
 
 test('новые лиги включены даже при отключении всех встроенных и фильтруются из кэша', async (t) => {
@@ -144,21 +149,66 @@ test('новые лиги включены даже при отключении 
     + game({ title: 'Novara v Juventus U-23', league: 'Italian Serie C Girone A - Girone A - 20' }));
   const first = await tv.schedule(6, competitionNames);
   assert.deepEqual(first.fixtures.map((f) => f.competition),
-    ['Australian W-League', 'Australian W-League', 'Italian Serie C Girone A']);
+    ['Italian Serie C Girone A']);
   const groups = tv.settingsGroups(['Cymru Premier', 'English Premier League', 42]);
-  assert.deepEqual(groups['Другие турниры'], ['Australian W-League', 'Cymru Premier', 'Italian Serie C Girone A']);
-  const second = await tv.schedule(6, [...competitionNames, 'Australian W-League']);
-  assert.deepEqual(second.fixtures, first.fixtures.slice(2));
+  assert.deepEqual(groups['Другие турниры'], ['Cymru Premier', 'Italian Serie C Girone A']);
+  const second = await tv.schedule(6, competitionNames);
+  assert.deepEqual(second.fixtures, first.fixtures);
   assert.deepEqual([...second.stationsByCountry.get('GB').keys()], [second.fixtures[0].id]);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 3);
+});
+
+test('исключения берутся только с двух вкладок, независимо от оформления и названий', async (t) => {
+  const { config, pages } = setup(t, game({ league: 'Alpha - Week 4' }) + game({ league: 'Beta' })
+    + game({ league: 'Youth Cup', title: 'A U-19 v B U-19' }).replace('width:270px', 'background-color:#FFC0CB')
+    + game({ league: 'Italian Serie C', title: 'Novara v Juventus U-23' }));
+  pages['/womens-televised-football.php'] = game({ league: 'Alpha - Week 5', title: 'C v D' });
+  pages['/international-underage-all-football.php'] = game({ league: 'Beta - Final' });
+  const guide = await sync.run(config);
+  assert.equal(guide.stats.fixtures, 2);
+  assert.deepEqual(tv.settingsGroups(['Alpha', 'Beta'])['Другие турниры'], ['Italian Serie C', 'Youth Cup']);
+  const events = ['Alpha', 'Beta', 'Italian Serie C'].map((tournament) => ({ tournament, broadcasts: [{}] }));
+  store.writeJson(path.join(store.root, 'guide.json'), { v: 2, events });
+  assert.deepEqual(sync.cached().events, events.slice(-1));
+  assert.equal(sync.cached().stats.broadcasts, 1);
+});
+
+test('вкладки обновляются независимо, сохраняют лиги между турами и после сбоя', async (t) => {
+  const { pages, fetch } = setup(t, game({ league: 'Australian W-League' })
+    + game({ league: 'English PL 2' }) + game({ league: 'Beta' }));
+  assert.deepEqual((await tv.schedule(6)).fixtures.map((f) => f.competition), ['Beta']);
+  for (const name of ['womens-televised-football', 'international-underage-all-football']) {
+    const file = path.join(store.root, name + '.json');
+    store.writeJson(file, { ...store.readJson(file), at: Date.now() - 4 * HOUR });
+  }
+  pages['/womens-televised-football.php'] = '<html>error</html>';
+  pages['/international-underage-all-football.php'] = game({ league: 'Beta' });
+  const stale = await tv.schedule(6);
+  assert.deepEqual(stale.fixtures, []);
+  assert.match(stale.warning, /из кэша/);
+  assert.equal(fetch.mock.callCount(), 5);
+  pages['/womens-televised-football.php'] = game({ league: 'Gamma' });
+  const next = await tv.schedule(6);
+  assert.deepEqual(next.fixtures, []);
+  assert.equal(next.warning, undefined);
+  assert.equal(fetch.mock.callCount(), 6);
+  assert.ok(tv.cachedExclusions().has('Gamma'));
+});
+
+test('при первом сбое вкладки показываем предупреждение и применяем доступный список', async (t) => {
+  const { pages } = setup(t, game() + game({ league: 'Australian W-League' }));
+  pages['/international-underage-all-football.php'] = '';
+  const result = await tv.schedule(6);
+  assert.match(result.warning, /фильтр временно недоступен/);
+  assert.deepEqual(result.fixtures.map((f) => f.competition), ['English Premier League']);
 });
 
 test('после обновления расписания помним лиги между турами и после удаления кэша помним отключённые', async (t) => {
-  const { fetch, file } = setup(t, game({ league: 'Saudi Pro League - Week 17' }));
+  const { pages, file } = setup(t, game({ league: 'Saudi Pro League - Week 17' }));
   await tv.schedule(6);
   const saved = store.readJson(file);
   store.writeJson(file, { ...saved, at: saved.at - 4 * HOUR });
-  fetch.mock.mockImplementation(async () => new Response(game({ league: 'English League Two - Week 23' })));
+  pages['/2day.php'] = game({ league: 'English League Two - Week 23' });
   await tv.schedule(6);
   assert.deepEqual(tv.settingsGroups()['Другие турниры'], ['English League Two', 'Saudi Pro League']);
   fs.unlinkSync(file);
@@ -170,7 +220,7 @@ test('первое обновление заменяет старый огран
     + game({ title: 'Al Hilal v Al Nassr', league: 'Saudi Pro League', stations: [] }));
   store.writeJson(file, { v: 2, source: 'LiveOnSat', at: Date.now(), rows: tv.parse(game()) });
   const guide = await sync.run(config);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 3);
   assert.equal(guide.stats.fixtures, 2);
   assert.deepEqual(guide.events.map((e) => e.tournament), ['English League One']);
   assert.deepEqual(tv.settingsGroups()['Другие турниры'], ['English League One', 'Saudi Pro League']);

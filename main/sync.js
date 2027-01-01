@@ -33,7 +33,12 @@ const guidePath = () => path.join(store.root, 'guide.json');
  * GUIDE_FORMAT). Мигрировать незачем: полный синк идёт при каждом запуске. */
 function cached() {
   const guide = store.readJson(guidePath(), null);
-  return guide?.v === GUIDE_FORMAT && Array.isArray(guide.events) ? guide : null;
+  if (guide?.v !== GUIDE_FORMAT || !Array.isArray(guide.events)) return null;
+  // Сетка предыдущей версии показывается сразу при запуске, до синхронизации.
+  const excluded = liveonsat.cachedExclusions();
+  const events = guide.events.filter((e) => !excluded.has(e.tournament));
+  if (events.length === guide.events.length) return guide;
+  return { ...guide, events, stats: { ...guide.stats, events: events.length, broadcasts: countBroadcasts(events) } };
 }
 
 /**
