@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('api', {
   choosePlaylist: () => ipcRenderer.invoke('playlist:choose'),
   chooseVlcPath: () => ipcRenderer.invoke('vlc:choose'),
 
-  onUpdateReady: (cb) => ipcRenderer.on('update:ready', (_e, payload) => cb(payload)),
+  getUpdate: () => ipcRenderer.invoke('update:get'),
+  onUpdate: (cb) => ipcRenderer.on('update:state', (_e, payload) => cb(payload)),
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  openReleaseNotes: () => ipcRenderer.invoke('update:notes'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
 });

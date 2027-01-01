@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
@@ -8,7 +8,7 @@ const sync = require('./sync');
 const playlist = require('./playlist');
 const player = require('./player');
 const { settingsGroups } = require('./liveonsat');
-const { autoUpdater } = require('electron-updater');
+const { createUpdates } = require('./updates');
 
 let win = null;
 const vlc = player.createPlayer();
@@ -74,23 +74,8 @@ function createWindow() {
   win.on('closed', () => vlc.stop());
 }
 
-// Проверяется один раз за запуск — чаще для десктопа, который человек сам
-// открывает и закрывает, смысла нет. В dev-режиме пропускается молча: сравнить
-// не с чем, а в лог сыпались бы обращения к GitHub на каждый `npm start`.
-// Репозиторий публичный именно ради того, чтобы это работало без токена
-// внутри собранного приложения.
-function checkForUpdates() {
-  if (!app.isPackaged) return;
-  autoUpdater.checkForUpdates().catch((err) => {
-    // Сеть моргнула или GitHub недоступен — тихо отложим до следующего
-    // запуска, ровно как и с неудавшимся синком.
-    console.error('проверка обновлений не удалась:', err.message);
-  });
-}
-
-// Шлём в рендерер только когда файл уже скачан целиком: промежуточные
-// состояния «ищу»/«качаю» — лишний шум, кнопка нужна одна.
-autoUpdater.on('update-downloaded', (info) => sendToWindow('update:ready', { version: info.version }));
+const updates = createUpdates(app.isPackaged ? require('electron-updater').autoUpdater : null,
+  app.getVersion(), (state) => sendToWindow('update:state', state));
 
 // Второй экземпляр не поднимаем, а показываем уже открытое окно.
 //
@@ -128,7 +113,7 @@ function start() {
     console.error('подготовка данных не удалась:', err.message);
   }
   createWindow();
-  checkForUpdates();
+  updates.start();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -251,9 +236,14 @@ ipcMain.handle('settings:save', async (_e, { playlistPath, epgUrl, vlcPath, disa
 
 /* ---------------- обновление и плеер ---------------- */
 
-// Вызывается только после 'update:ready', то есть файл уже скачан: здесь
-// остаётся выйти и подменить файлы, сети больше не нужно.
-ipcMain.handle('update:install', () => autoUpdater.quitAndInstall());
+ipcMain.handle('update:get', () => updates.get());
+ipcMain.handle('update:check', () => updates.check());
+ipcMain.handle('update:install', () => updates.install());
+ipcMain.handle('update:notes', () => {
+  const { version, currentVersion } = updates.get();
+  const tag = encodeURIComponent(version || currentVersion);
+  return shell.openExternal('https://github.com/eonyushkin-commits/iptv-match-center/releases/tag/v' + tag);
+});
 
 ipcMain.handle('vlc:play', async (_e, { url }) => {
   const vlcPath = player.findVlcPath(config().vlcPath);

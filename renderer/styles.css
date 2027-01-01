@@ -328,6 +328,10 @@ html, body {
   font-size: 12px;
 }
 
+.update-banner[data-status="error"] { border-color: var(--live); background: var(--panel); }
+.update-info { flex: 1; }
+#updateProgress { display: block; width: 100%; height: 6px; margin-top: 5px; accent-color: var(--ok); }
+
 /* ---------------- диалог настроек ---------------- */
 
 dialog {
@@ -400,6 +404,19 @@ dialog h2 {
   cursor: pointer;
 }
 .comp-item input { accent-color: var(--cool); }
+
+.app-update {
+  border-top: 1px solid var(--line);
+  margin-bottom: 14px;
+  padding-top: 10px;
+  font-size: 12px;
+}
+.update-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.update-row + .update-row { margin-top: 6px; }
+#updateNotes { border: 0; background: none; padding: 2px 0; color: var(--epg); font: inherit; cursor: pointer; }
+#updateNotes:hover { text-decoration: underline; }
+#updateStatus { color: var(--dim); }
+#checkUpdate { flex: none; padding: 5px 8px; }
 
 .dialog-error {
   margin: 0 0 10px;
