@@ -1,9 +1,14 @@
-'use strict';
-// Десять строк передачи сообщений поверх epg-stage.js. Вся логика — там, и
-// потому проверяется напрямую, без потоков.
-const { parentPort, workerData } = require('worker_threads');
-const stage = require('./epg-stage');
+'use strict'
 
-stage.run(workerData, (text) => parentPort.postMessage({ type: 'progress', text }))
-  .then((result) => parentPort.postMessage({ type: 'done', result }))
-  .catch((err) => parentPort.postMessage({ type: 'error', message: err.message }));
+const {workerData,parentPort}=require('worker_threads')
+const {run}=require('./epg-stage')
+
+async function processGuide(){
+  try{
+    const result=await run(workerData,text=>parentPort.postMessage({type:'progress',text}))
+    parentPort.postMessage({type:'done',result})
+  }catch(error){
+    parentPort.postMessage({type:'error',message:error.message})
+  }
+}
+processGuide()

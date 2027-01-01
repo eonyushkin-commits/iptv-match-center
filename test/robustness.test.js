@@ -9,20 +9,35 @@ const path = require('node:path');
 const store = require('../main/store');
 
 const MAIN = fs.readFileSync(path.join(__dirname, '..', 'main', 'main.js'), 'utf8');
-const STAGE = fs.readFileSync(path.join(__dirname, '..', 'main', 'epg-stage.js'), 'utf8');
+const stage = require('../main/epg-stage');
+const index = require('../main/epg/index');
+const link = require('../main/link');
 
 describe('пустой разбор EPG не проходит молча', () => {
-  test('этап предупреждает, когда в фиде нет ни одной передачи плейлиста', () => {
-    const m = STAGE.match(/if \(!epgStats\.total\) \{[\s\S]{0,300}?\}/);
-    assert.ok(m, 'нет проверки epgStats.total');
-    assert.match(m[0], /onProgress/, 'о пустом разборе надо сказать, а не молчать');
+  async function emptyFeed(t, trace) {
+    const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-empty-'));
+    t.after(() => fs.rmSync(cacheRoot, { recursive: true, force: true }));
+    t.mock.method(index, 'get', async () => {
+      trace.push('index');
+      return { rows: [], stats: { total: 0 } };
+    });
+    t.mock.method(link, 'fromEpg', () => { trace.push('match'); return []; });
+    const fixtures = [{ id: 'one', home: 'Roma', away: 'Monza', start: Date.now() }];
+    return stage.run({ cacheRoot, epgUrl: 'https://example.invalid/feed', channels: [], fixtures, aliases: {} },
+      (message) => trace.push(message));
+  }
+
+  test('предупреждение видно в прогрессе и итоговой статистике', async (t) => {
+    const trace = [];
+    const { stats } = await emptyFeed(t, trace);
+    assert.match(stats.warning, /в EPG нет ни одного канала плейлиста/);
+    assert.ok(trace.includes(stats.warning));
   });
 
-  test('проверка стоит сразу после получения индекса, до сопоставления', () => {
-    const iGet = STAGE.indexOf('await epgIndex.get(');
-    const iWarn = STAGE.indexOf('if (!epgStats.total)');
-    const iMatch = STAGE.indexOf('link.fromEpg(');
-    assert.ok(iGet < iWarn && iWarn < iMatch, 'предупредить надо раньше, чем впустую считать');
+  test('пустой индекс обнаруживается до сопоставления', async (t) => {
+    const trace = [];
+    const { stats } = await emptyFeed(t, trace);
+    assert.deepStrictEqual(trace, ['index', stats.warning, 'match']);
   });
 });
 
@@ -48,9 +63,11 @@ describe('атомарная запись не сталкивается межд
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-write-'));
   after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  test('имя временного файла содержит номер процесса', () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', 'main', 'store.js'), 'utf8');
-    assert.match(src, /\$\{p\}\.\$\{process\.pid\}\.tmp/);
+  test('имя временного файла содержит номер процесса', (t) => {
+    const rename = t.mock.method(fs, 'renameSync');
+    const file = path.join(tmp, 'shared.json');
+    store.writeJson(file, { v: 1 });
+    assert.deepStrictEqual(rename.mock.calls[0].arguments, [file + '.' + process.pid + '.tmp', file]);
   });
 
   test('после записи временного файла не остаётся', () => {
