@@ -120,17 +120,20 @@ function chipFor(event, broadcast) {
 const crestCache = new Map();
 const crestSample = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
 
-function smoothCrest(img) {
-  const size = Math.round(23 * window.devicePixelRatio);
-  const key = size + ':' + img.src;
+function crestCanvas(mark, img) {
+  const { team, tournament } = mark.dataset;
+  const size = Math.round((team ? 23 : 16) * window.devicePixelRatio);
+  const key = JSON.stringify([size, tournament, team]);
+  const cached = crestCache.get(key);
+  if (!img && (!cached || cached.until <= Date.now())) return null;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
-  canvas.className = 'crest';
+  canvas.className = team ? 'crest' : 'league-crest';
   canvas.setAttribute('aria-hidden', 'true');
   const ctx = canvas.getContext('2d');
   if (!ctx || !crestSample) return img;
-  let pixels = crestCache.get(key);
-  if (!pixels) {
+  let pixels = cached?.pixels;
+  if (img) {
     // Рисуем SVG в 8 раз крупнее и усредняем цвет с учётом прозрачности.
     const factor = 8;
     const side = size * factor;
@@ -166,35 +169,70 @@ function smoothCrest(img) {
       }
     }
     if (crestCache.size >= 512) crestCache.delete(crestCache.keys().next().value);
-    crestCache.set(key, pixels);
+    crestCache.set(key, { pixels, source: img.title, until: Date.now() + 15 * 60000 });
   }
+  canvas.title = img ? img.title : cached.source;
   ctx.putImageData(pixels, 0, 0);
   return canvas;
 }
 
-function teamMark(tournament, team) {
-  const mark = document.createElement('span');
-  mark.className = 'team-mark';
-  mark.setAttribute('aria-hidden', 'true');
-  mark.textContent = initials(team);
-  const url = window.api.crestUrl(tournament, team);
-  if (url) {
-    const img = document.createElement('img');
-    img.className = 'crest';
-    img.alt = '';
-    img.loading = 'lazy';
-    img.crossOrigin = 'anonymous';
-    img.referrerPolicy = 'no-referrer';
-    // До загрузки и при ошибке остаются инициалы.
-    img.onload = () => {
-      if (!mark.isConnected) return;
-      try { mark.replaceWith(smoothCrest(img)); }
-      catch { mark.replaceWith(img); }
-    };
-    img.onerror = () => img.remove();
-    mark.append(img);
-    img.src = url;
+const logoQueue = [];
+let loadingLogos = 0;
+const visibleLogos = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    visibleLogos.unobserve(target);
+    logoQueue.push(target);
   }
+  drainLogos();
+}, { rootMargin: '120px' });
+
+function drainLogos() {
+  while (loadingLogos < 4 && logoQueue.length) {
+    const mark = logoQueue.shift();
+    if (!mark.isConnected) continue;
+    loadingLogos++;
+    loadLogo(mark).finally(() => {
+      loadingLogos--;
+      drainLogos();
+    });
+  }
+}
+
+async function loadLogo(mark) {
+  const { tournament, team } = mark.dataset;
+  for (const backup of [false, true]) {
+    if (!mark.isConnected) return;
+    try {
+      const logo = await window.api.logo(tournament, team, backup);
+      if (!logo) continue;
+      const img = new Image();
+      img.className = team ? 'crest' : 'league-crest';
+      img.alt = '';
+      img.src = logo.src;
+      await img.decode();
+      if (!mark.isConnected) return;
+      img.title = backup ? 'JoseArroyave / football-logos' : 'FootyLogos.com';
+      let icon;
+      try { icon = crestCanvas(mark, img); }
+      catch { icon = img; }
+      mark.replaceWith(icon);
+      return;
+    } catch { /* Если источник недоступен или файл не читается, пробуем резервный. */ }
+  }
+  if (!team) mark.remove();
+}
+
+function teamMark(tournament, team = '') {
+  const mark = document.createElement('span');
+  mark.className = team ? 'team-mark' : 'league-crest';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.dataset.tournament = tournament;
+  mark.dataset.team = team;
+  const cached = crestCanvas(mark);
+  if (cached) return cached;
+  if (team) mark.textContent = initials(team);
+  visibleLogos.observe(mark);
   return mark;
 }
 
@@ -236,7 +274,7 @@ function matchCard(event, live) {
   league.className = 'league';
   const lname = document.createElement('span');
   lname.textContent = event.tournament;
-  league.append(lname);
+  league.append(teamMark(event.tournament), lname);
   top.append(league);
 
   const badge = document.createElement('span');
@@ -289,6 +327,7 @@ function render() {
   renderedAt = Date.now();
   renderFilters();
   const list = el('list');
+  for (const mark of list.querySelectorAll('[data-tournament]')) visibleLogos.unobserve(mark);
   list.replaceChildren();
 
   const all = guide?.events.filter((e) => endOf(e) > renderedAt) ?? [];
@@ -440,6 +479,7 @@ function renderCompetitions(groups, disabledNames) {
   const list = el('competitionsList');
   el('competitionSearch').value = '';
   el('noCompetitions').hidden = true;
+  for (const mark of list.querySelectorAll('[data-tournament]')) visibleLogos.unobserve(mark);
   list.replaceChildren();
   for (const [country, names] of Object.entries(groups)) {
     const group = document.createElement('div');
@@ -456,7 +496,7 @@ function renderCompetitions(groups, disabledNames) {
       cb.checked = !disabledNames.includes(name);
       const span = document.createElement('span');
       span.textContent = name;
-      label.append(cb, span);
+      label.append(cb, teamMark(name), span);
       group.append(label);
     }
     list.append(group);

@@ -175,7 +175,7 @@ html, body {
   background: var(--panel);
   border-radius: 4px;
 }
-.team-mark .crest { position: absolute; inset: 0; opacity: 0; }
+.league-crest { flex: none; width: 16px; height: 16px; object-fit: contain; }
 
 
 .badge {

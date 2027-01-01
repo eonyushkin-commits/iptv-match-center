@@ -12,11 +12,11 @@ for(const [folder,clubs] of Object.entries(require('./crests.json'))){
     if(!indexes.has(area)) indexes.set(area,new Map())
     const table=indexes.get(area)
     for(const names of clubs){
-      const url=cdn+folder+'/'+encodeURIComponent(names[0])+'.svg'
+      const file=folder+'/'+names[0]
       for(const alias of names){
         const id=clean(alias)
         const old=table.get(id)
-        table.set(id,old===undefined||old===url?url:null)
+        table.set(id,old===undefined||old===file?file:null)
       }
     }
   }
@@ -37,12 +37,17 @@ const regions=Object.entries({
   Argentinean:'argentina',Brazilian:'brazil',Saudi:'saudi-arabia',UAE:'uae',Malaysian:'malaysia',
   Australian:'australia',Egyptian:'egypt','South African':'south-africa'
 })
-exports.crestUrl=(league,club)=>{
-  const id=clean(club)
+function regionFor(league,club){
   let region=leagues.get(league)
   if(!region){
     region=regions.find(([word])=>league.startsWith(word+' '))?.[1]
-    if(region==='australia'&&id==='wellington phoenix') region='new-zealand'
+    if(region==='australia'&&clean(club)==='wellington phoenix') region='new-zealand'
   }
-  return indexes.get(region)?.get(id)??null
+  return region
 }
+function clubFile(league,club){
+  return indexes.get(regionFor(league,club))?.get(clean(club))??null
+}
+const svg=file=>file?cdn+file.split('/').map(encodeURIComponent).join('/')+'.svg':null
+const crestUrl=(league,club)=>svg(clubFile(league,club))
+module.exports={clean,regionFor,clubFile,svg,crestUrl}
