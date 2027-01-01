@@ -318,6 +318,8 @@ function settingsError(message) {
 
 function renderCompetitions(groups, disabledNames) {
   const list = el('competitionsList');
+  el('competitionSearch').value = '';
+  el('noCompetitions').hidden = true;
   list.replaceChildren();
   for (const [country, names] of Object.entries(groups)) {
     const group = document.createElement('div');
@@ -340,6 +342,20 @@ function renderCompetitions(groups, disabledNames) {
     list.append(group);
   }
 }
+
+// Поиск только скрывает строки, при сохранении учитываются все флажки.
+const searchKey = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+el('competitionSearch').addEventListener('input', (event) => {
+  const query = searchKey(event.target.value);
+  const list = el('competitionsList');
+  for (const group of list.children) {
+    for (const item of group.querySelectorAll('.comp-item')) {
+      item.hidden = !searchKey(item.textContent).includes(query);
+    }
+    group.hidden = !group.querySelector('.comp-item:not([hidden])');
+  }
+  el('noCompetitions').hidden = !!list.querySelector('.comp-group:not([hidden])');
+});
 
 // В конфиг пишется список ВЫКЛЮЧЕННЫХ турниров, а не включённых: тогда
 // отсутствие поля означает «ничего не выключено», то есть прежнее поведение

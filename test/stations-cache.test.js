@@ -48,7 +48,7 @@ test('граница года, даты UTC и исключение перене
 });
 
 test('для настроек используются названия турниров LiveOnSat с учётом этапа и страны', () => {
-  assert.equal(new Set(competitionNames).size, 40);
+  assert.equal(new Set(competitionNames).size, competitionNames.length);
   for (const [heading, name] of [
     ['Russian Premier League - Week 16', 'Russian Premier League'], ['Russian Cup (Kubok Rossii) - Regions Path', 'Russian Cup (Kubok Rossii)'],
     ['Russian FNL - Week 8', 'Russian FNL'], ['Russian Super Cup - FINAL', 'Russian Super Cup'],
@@ -56,10 +56,14 @@ test('для настроек используются названия турн
     ['UEFA Conference League - 3rd Qualifying Round', 'UEFA Conference League Qualification'], ['UEFA Europa League - League Phase', 'UEFA Europa League'],
     ['UEFA Champions League - Play-Off (1st Leg)', 'UEFA Champions League Qualification'], ['Spanish Cup (Copa del Rey) - Final', 'Spanish Cup (Copa del Rey)'],
     ['Turkiye Super Lig - Week 5', 'Türkiye Süper Lig'], ['Brazilian Série A - Week 20', 'Brazilian Série A'],
+    ['Russian FNL 2A', 'Russian FNL 2A'], ['Scottish Championship — Week 21', 'Scottish Championship'],
+    ['Russian Womens Cup', 'Russian Womens Cup'], ['AFC Champions League 2', 'AFC Champions League 2'],
+    ['  Portuguese Cup (Taça de Portugal)  - Round of 16', 'Portuguese Cup (Taça de Portugal)'],
+    ['Italian Serie C Girone A - Girone A - 20', 'Italian Serie C Girone A'],
   ]) assert.equal(competitionFor(heading, Date.UTC(2026, 7, 1)), name, heading);
   assert.equal(competitionFor('UEFA Champions League - Play-Off', Date.UTC(2026, 1, 15)), 'UEFA Champions League');
-  for (const heading of ['Russian FNL 2A', 'English FA Cup - 3rd Round DRAW', 'Scottish Championship',
-    'English Premier League - Week 4 (POSTPONED)', 'Russian Womens Cup', 'AFC Champions League 2']) {
+  for (const heading of ['', 'English FA Cup - 3rd Round DRAW', 'Saudi Pro League (CANCELLED)',
+    'English Premier League - Week 4 (POSTPONED)', 'Cymru Premier - Abandoned', 'New Cup - Delayed']) {
     assert.equal(competitionFor(heading, start), null);
   }
 });
@@ -110,15 +114,54 @@ test('игра без распознанной станции всё равно 
   assert.deepEqual(guide.events[0].broadcasts[0].sources, ['epg']);
 });
 
-test('настройки фильтруют уже сохранённое расписание, отключение всех не требует сети', async (t) => {
+test('настройки фильтруют уже сохранённое расписание без повторного запроса', async (t) => {
   const { config, fetch } = setup(t, game() + game({ title: 'Juventus v Milan', league: 'Italian Serie A' }));
   const off = await tv.schedule(6, competitionNames);
   assert.equal(off.fixtures.length, 0);
-  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(fetch.mock.callCount(), 1);
   assert.equal((await tv.schedule(6, ['Italian Serie A'])).fixtures[0].competition, 'English Premier League');
   assert.equal((await tv.schedule(6, ['English Premier League'])).fixtures[0].competition, 'Italian Serie A');
   assert.equal((await sync.run({ ...config, disabledCompetitions: ['English Premier League', 'Italian Serie A'] })).events.length, 0);
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('новые лиги включены даже при отключении всех встроенных и фильтруются из кэша', async (t) => {
+  const { fetch } = setup(t, game()
+    + game({ title: 'Jets (W) v Phoenix (W)', league: 'Australian W-League - Week 10' })
+    + game({ title: 'Jets (W) v Sydney (W)', league: 'Australian W-League - Week 11' })
+    + game({ title: 'Novara v Juventus U-23', league: 'Italian Serie C Girone A - Girone A - 20' }));
+  const first = await tv.schedule(6, competitionNames);
+  assert.deepEqual(first.fixtures.map((f) => f.competition),
+    ['Australian W-League', 'Australian W-League', 'Italian Serie C Girone A']);
+  const groups = tv.settingsGroups(['Cymru Premier', 'English Premier League', 42]);
+  assert.deepEqual(groups['Другие турниры'], ['Australian W-League', 'Cymru Premier', 'Italian Serie C Girone A']);
+  const second = await tv.schedule(6, [...competitionNames, 'Australian W-League']);
+  assert.deepEqual(second.fixtures, first.fixtures.slice(2));
+  assert.deepEqual([...second.stationsByCountry.get('GB').keys()], [second.fixtures[0].id]);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('после обновления расписания помним лиги между турами и после удаления кэша помним отключённые', async (t) => {
+  const { fetch, file } = setup(t, game({ league: 'Saudi Pro League - Week 17' }));
+  await tv.schedule(6);
+  const saved = store.readJson(file);
+  store.writeJson(file, { ...saved, at: saved.at - 4 * HOUR });
+  fetch.mock.mockImplementation(async () => new Response(game({ league: 'English League Two - Week 23' })));
+  await tv.schedule(6);
+  assert.deepEqual(tv.settingsGroups()['Другие турниры'], ['English League Two', 'Saudi Pro League']);
+  fs.unlinkSync(file);
+  assert.deepEqual(tv.settingsGroups(['Saudi Pro League'])['Другие турниры'], ['Saudi Pro League']);
+});
+
+test('первое обновление заменяет старый ограниченный кэш, в ленте только игры с каналами', async (t) => {
+  const { config, fetch, file } = setup(t, game({ league: 'English League One - Week 23' })
+    + game({ title: 'Al Hilal v Al Nassr', league: 'Saudi Pro League', stations: [] }));
+  store.writeJson(file, { v: 2, source: 'LiveOnSat', at: Date.now(), rows: tv.parse(game()) });
+  const guide = await sync.run(config);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(guide.stats.fixtures, 2);
+  assert.deepEqual(guide.events.map((e) => e.tournament), ['English League One']);
+  assert.deepEqual(tv.settingsGroups()['Другие турниры'], ['English League One', 'Saudi Pro League']);
 });
 
 test('кэш переживает сбой, через сутки используем последнюю сетку без перезаписи', async (t) => {

@@ -1,7 +1,8 @@
 'use strict';
 
 // Название из заголовка LiveOnSat служит и подписью в окне, и ключом
-// в disabledCompetitions. Группы задают только порядок и разделы настроек.
+// в disabledCompetitions. Группы нужны для настроек и гербов, новый
+// турнир не обязан входить в этот список.
 const competitionGroups = {
   International: [
     'UEFA Champions League', 'UEFA Champions League Qualification',
@@ -49,10 +50,13 @@ for (const name of competitionNames) {
 }
 
 function competitionFor(heading, start) {
-  const [title, ...parts] = key(heading).split(/ [–—-] /);
-  const stage = parts.join(' ');
-  const name = byTitle.get(title.replace(/^spanish super cup \(.+\)$/, 'spanish super cup'));
-  if (!name || /\b(draw|postponed|cancelled|abandoned|delayed)\b/.test(stage)) return null;
+  const text = heading.replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (/\b(draw|postponed|cancelled|canceled|abandoned|delayed)\b/i.test(text)) return null;
+  const [title, ...parts] = text.split(/ [–—-] /);
+  if (!title || /[<>]/.test(title)) return null;
+  const stage = key(parts.join(' '));
+  const name = byTitle.get(key(title).replace(/^spanish super cup \(.+\)$/, 'spanish super cup'));
+  if (!name) return title;
 
   // Августовский play-off — квалификация, февральский уже относится
   // к основному турниру. В обоих случаях название лиги одинаковое.

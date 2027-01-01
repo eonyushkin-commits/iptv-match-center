@@ -70,8 +70,12 @@
     </label>
 
     <div class="field">
-      <span>Турниры</span>
-      <div class="competitions" id="competitionsList"></div>
+      <label for="competitionSearch">Турниры · новые включаются автоматически</label>
+      <input id="competitionSearch" type="text" placeholder="Поиск по названию турнира" />
+      <div class="competitions">
+        <div id="competitionsList"></div>
+        <span id="noCompetitions" hidden>Турниры не найдены</span>
+      </div>
     </div>
 
     <p class="dialog-error" id="settingsError" hidden></p>
