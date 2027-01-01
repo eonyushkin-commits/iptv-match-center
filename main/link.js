@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { tokens, similarityTokens } = require('./normalize');
+const { tokens } = require('./normalize');
 const { firstAtOrAfter } = require('./epg/index');
 
 /**
@@ -49,7 +49,6 @@ function matcherKey(aliases) {
 }
 
 const WINDOW_MS = 90 * 60 * 1000;
-const TEAM_THRESHOLD = 78;
 const CYRILLIC = /\p{Script=Cyrillic}/u;
 
 /** «Málaga» -> «malaga», «Beşiktaş» -> «besiktas». Разложение по Unicode и
@@ -76,47 +75,55 @@ function levenshtein(a, b) {
   return prev[b.length];
 }
 
-// Последняя ветка teamInTitle сравнивает токены, СКЛЕЕННЫЕ обратно в строку и
-// токенизированные повторно (а `tokens()` не идемпотентна, см. normalize.js),
-// — так было всегда, и результат обязан остаться тем же. Но левая сторона
-// зависит только от формы имени, правая только от передачи, а пар таких
-// десятки тысяч: повторный проход делаем один раз на объект.
-const retokenizedCache = new WeakMap();
-function retokenized(toks) {
-  let v = retokenizedCache.get(toks);
-  if (!v) retokenizedCache.set(toks, v = tokens([...toks].join(' ')));
-  return v;
+// На названия каналов эти замены не распространяются. Здесь важны
+// сочетания слов, например «Манчестер Сити» и «Man City».
+const SPELLINGS = new Map([
+  ['man', 'manchester'], ['utd', 'united'], ['yunaited', 'united'], ['siti', 'city'],
+  ['sheffild', 'sheffield'], ['atletik', 'athletic'], ['taun', 'town'],
+  ['reindzhers', 'rangers'], ['kaunti', 'county'], ['uonderers', 'wanderers'],
+]);
+const teamWords = (text) => tokens(text).map((w) => SPELLINGS.get(w) || w);
+const CLUB_WORDS = new Set(['fc', 'cf', 'sc', 'afc', 'cfc', 'fk', 'ac', 'sk', 'club']);
+const COMMON = new Set([
+  'united', 'city', 'town', 'athletic', 'albion', 'wanderers', 'rangers', 'county',
+  'rovers', 'west', 'manchester', 'sheffield', 'bristol',
+]);
+
+function prepareForms(forms, opponents) {
+  const other = new Set(opponents.flat());
+  return forms.map((words, index) => {
+    const name = words.filter((w) => !CLUB_WORDS.has(w));
+    const distinct = name.filter((w) => !COMMON.has(w) && !other.has(w));
+    // Если все слова общие, требуем их вместе. «Manchester» не отличает
+    // City от United, но «Manchester City» однозначно задаёт клуб.
+    if (!name.length || (index > 0 && !distinct.length && name.length === 1)) return null;
+    return { distinct, name };
+  }).filter(Boolean);
 }
 
-// Короткие клубные аббревиатуры, общие у десятков клубов («Toronto FC», «New
-// York City FC») и притом встречающиеся вне футбола вовсе. Сами по себе клуб
-// не опознают: голое «fc» в заголовке «Bare Knuckle FC» (бокс) когда-то
-// построило карточку Toronto FC–NYCFC на канале, где матча не было.
-//
-// Длинные квалификаторы («United», «City», «Athletic», «Real») сюда
-// намеренно НЕ входят: без них ломается целый класс валидных совпадений.
-// Слово, общее с СОПЕРНИКОМ по этой же паре, вычитается отдельно, ниже.
-//
-// «wanderers» и «west» добавлены по живым ложным срабатываниям, которых
-// вычитание соперника не ловит по конструкции: там коллизия была с ТРЕТЬИМ,
-// посторонним матчем («Bolton Wanderers» поймал «Wolverhampton Wanderers vs
-// Stoke City», «West Ham United» поймал «West Bromwich Albion»).
-const GENERIC_TEAM_TOKENS = new Set(['fc', 'cf', 'sc', 'afc', 'cfc', 'fk', 'ac', 'sk', 'wanderers', 'west']);
+// Встречаются и прямой, и обратный порядок. Отдельные анонсы за «|»
+// не должны давать вторую команду к матчу из соседней части заголовка.
+function titleSides(title) {
+  for (const section of title.split('|')) {
+    const parts = section.split(/\s+(?:vs?\.?|против|x|х|×|[-–—/])\s+/i);
+    if (parts.length === 2) return parts.map((part) => new Set(teamWords(part)));
+  }
+  return null;
+}
 
-/**
- * Токены, по которым стоит искать одну сторону: свои, минус глобально общие
- * и минус всё, что есть у соперника. Вторая часть важна и для слов, которые
- * сами по себе не общие: «Cardiff City» против «Norwich City» делят «city», и
- * требование одного совпавшего токена на сторону означало, что заголовок с
- * голым «city» (мультфильм, travel-шоу) удовлетворяет ОБЕ стороны разом.
- */
-function meaningfulTeamTokens(teamTokens, opponentTokens) {
-  const opponentSet = new Set(opponentTokens);
-  const withoutGeneric = teamTokens.filter((t) => !GENERIC_TEAM_TOKENS.has(t));
-  const distinctive = withoutGeneric.filter((t) => !opponentSet.has(t));
-  if (distinctive.length) return distinctive;
-  if (withoutGeneric.length) return withoutGeneric;
-  return teamTokens;
+const ENGLISH_TITLES = new Map([
+  ['English Premier League', /английская премьер[- ]лига|english premier league|\bepl\b|(?<!\p{L})апл(?!\p{L})/iu],
+  ['English Championship', /английский чемпионшип|(?:english|efl) championship/i],
+  ['English FA Cup', /кубок англии|\bfa cup\b/i],
+  ['English League Cup', /кубок английской лиги|\b(?:english league|efl|carabao) cup\b/i],
+]);
+
+function wrongCompetition(title, competition) {
+  if (!ENGLISH_TITLES.has(competition)) return false;
+  for (const [name, pattern] of ENGLISH_TITLES) {
+    if (name !== competition && pattern.test(title)) return true;
+  }
+  return false;
 }
 
 /**
@@ -126,8 +133,10 @@ function meaningfulTeamTokens(teamTokens, opponentTokens) {
  *   Неточное совпадение (нечёткая ветка) вызывающая сторона записывает в
  *   кандидаты словаря: в новой модели нечёткость не решение, а предложение.
  */
-function teamInTitle(meaningfulTokens, titleTokenSet, fullTokens, titleWasCyrillic) {
-  if (!meaningfulTokens.length) return null;
+function teamInTitle({ distinct: meaningfulTokens, name }, titleTokenSet, titleWasCyrillic) {
+  if (!meaningfulTokens.length) {
+    return name.every((w) => titleTokenSet.has(w)) ? { exact: true } : null;
+  }
 
   // Одного совпавшего слова достаточно: город — наименее надёжная часть
   // имени, он транслитерируется непредсказуемо («Москва» -> moskva, а не
@@ -177,9 +186,6 @@ function teamInTitle(meaningfulTokens, titleTokenSet, fullTokens, titleWasCyrill
     }
   }
 
-  if (similarityTokens(retokenized(fullTokens), retokenized(titleTokenSet)) >= TEAM_THRESHOLD) {
-    return { exact: false, via: null };
-  }
   return null;
 }
 
@@ -188,7 +194,7 @@ function teamInTitle(meaningfulTokens, titleTokenSet, fullTokens, titleWasCyrill
 // одни и те же заголовки по кругу. `cyr` считается по СЫРОМУ заголовку: к
 // моменту токенизации всё уже латиница, а нечёткая ветка зависит именно от
 // исходного алфавита.
-const titleTokens = (p) => (p._tok ??= new Set(tokens(p.title)));
+const titleTokens = (p) => (p._tok ??= new Set(teamWords(p.title)));
 const titleIsCyrillic = (p) => (p._cyr ??= CYRILLIC.test(p.title));
 
 /**
@@ -204,16 +210,11 @@ const titleIsCyrillic = (p) => (p._cyr ??= CYRILLIC.test(p.title));
  * @param candidates Map, куда складываются нечёткие попадания (см. teams.js)
  */
 function fromEpg(programmes, fixture, forms, candidates = new Map()) {
-  const homeForms = forms.home.map((f) => ({ tokens: tokens(f) })).filter((f) => f.tokens.length);
-  const awayForms = forms.away.map((f) => ({ tokens: tokens(f) })).filter((f) => f.tokens.length);
+  const home = forms.home.map(teamWords);
+  const away = forms.away.map(teamWords);
+  const homeForms = prepareForms(home, away);
+  const awayForms = prepareForms(away, home);
   if (!homeForms.length || !awayForms.length) return [];
-
-  // Пул соперника — из ВСЕХ его форм, чтобы слово, общее с любой из них,
-  // тоже вычиталось.
-  const homePool = homeForms.flatMap((f) => f.tokens);
-  const awayPool = awayForms.flatMap((f) => f.tokens);
-  for (const f of homeForms) f.meaningful = meaningfulTeamTokens(f.tokens, awayPool);
-  for (const f of awayForms) f.meaningful = meaningfulTeamTokens(f.tokens, homePool);
 
   const lo = fixture.start - WINDOW_MS;
   const hi = fixture.start + WINDOW_MS;
@@ -221,7 +222,7 @@ function fromEpg(programmes, fixture, forms, candidates = new Map()) {
 
   const hit = (formList, tt, cyr) => {
     for (const f of formList) {
-      const r = teamInTitle(f.meaningful, tt, f.tokens, cyr);
+      const r = teamInTitle(f, tt, cyr);
       if (r) return r;
     }
     return null;
@@ -232,10 +233,23 @@ function fromEpg(programmes, fixture, forms, candidates = new Map()) {
     if (p.start > hi) break; // отсортировано по началу — дальше нечему совпасть
     const tt = titleTokens(p);
     const cyr = titleIsCyrillic(p);
-    const h = hit(homeForms, tt, cyr);
+    let h = hit(homeForms, tt, cyr);
     if (!h) continue;
-    const a = hit(awayForms, tt, cyr);
-    if (!a) continue;
+    let a = hit(awayForms, tt, cyr);
+    if (!a || isOtherSport(p.title) || wrongCompetition(p.title, fixture.competition)) continue;
+
+    // Разбор пары нужен лишь для редких совпадений по всему заголовку.
+    // Без явного разделителя оставляем поиск по полному тексту.
+    const sides = titleSides(p.title);
+    if (sides) {
+      h = hit(homeForms, sides[0], cyr);
+      a = h && hit(awayForms, sides[1], cyr);
+      if (!a) {
+        h = hit(homeForms, sides[1], cyr);
+        a = h && hit(awayForms, sides[0], cyr);
+      }
+      if (!a) continue;
+    }
 
     // Нечёткое попадание — повод предложить алиас, а не молча закрепить его
     // в коде на следующий релиз.

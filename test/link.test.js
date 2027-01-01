@@ -1,8 +1,7 @@
 'use strict';
 // Регрессия на сопоставление матчей с передачами EPG — самая калиброванная и
-// самая хрупкая часть. Каждый негативный случай здесь — реальное ложное
-// срабатывание, пойманное на живых данных предыдущего проекта; каждый
-// позитивный — реальная трансляция, которая обязана находиться.
+// самая хрупкая часть. Здесь есть и реальные заголовки из фидов, и
+// искусственные пары для проверки конфликтов между одновременными матчами.
 //
 // Сети и диска не касается.
 const { test, describe } = require('node:test');
@@ -60,13 +59,67 @@ describe('находит настоящие трансляции', () => {
     ['потерянная диакритика на латинице — замена буквы, длина та же',
       'Real Madrid', 'Málaga', 'Real Madrid', 'Malaga',
       'Real Madrid - Malaga'],
-    ['«Юнайтед» как единственный мост, когда соперник его не несёт',
+    ['Ньюкасл узнаётся по словарю и с полным названием в EPG',
       'Newcastle United', 'Tottenham Hotspur', 'Newcastle', 'Tottenham',
       '⋗ Футбол. Ньюкасл Юнайтед – Тоттенхэм'],
   ];
   for (const [label, home, away, hs, as, title] of cases) {
     test(label, () => assert.ok(finds(home, away, hs, as, title), `не найдено: ${title}`));
   }
+});
+
+describe('одно время начала у нескольких матчей', () => {
+  test('каждая пара получает только свой канал, даже когда совпадают City, Athletic, United и Town', () => {
+    const pairs = [
+      ['Swansea City', 'Charlton Athletic'], ['Wigan Athletic', 'Bradford City'],
+      ['Cambridge United', 'Mansfield Town'], ['Sutton United', 'Harrogate Town'],
+      ['Halifax Town', 'Southend United'],
+    ];
+    const programmes = pairs.flatMap(([a, b], i) => slot(a + ' - ' + b, 0, 'ch' + i));
+    pairs.forEach(([a, b], i) => {
+      const found = match(a, b, null, null, programmes);
+      assert.deepStrictEqual(found.map((e) => e.channelId), ['ch' + i], a);
+    });
+  });
+
+  for (const [home, away, title] of [
+    ['Manchester City', 'Arsenal', 'Manchester United - Arsenal'],
+    ['Manchester City', 'Arsenal', 'Manchester United - City of London Arsenal'],
+    ['Manchester City', 'Arsenal', 'Арсенал — Манчестер Юнайтед'],
+    ['Manchester United', 'Liverpool', 'Leeds United v Liverpool'],
+    ['Sheffield Wednesday', 'Brentford', 'Sheffield United - Brentford'],
+    ['Bristol City', 'Leeds United', 'Bristol Rovers v Leeds United'],
+    ['Leeds United', 'Brentford', 'Newcastle United - Brentford'],
+    ['Liverpool', 'Everton', 'Liverpool v Arsenal | Обзор Everton'],
+    ['Real Madrid', 'Barcelona', 'Basketball. Real Madrid - Barcelona'],
+  ]) {
+    test('пропускает чужую передачу ' + title, () => {
+      assert.ok(!finds(home, away, null, null, title));
+    });
+  }
+
+  test('сокращение из одного общего слова не заменяет полное название', () => {
+    assert.ok(!finds('Manchester City', 'Arsenal', 'City', null, 'Norwich City - Arsenal'));
+    assert.ok(finds('Manchester United', 'Arsenal', null, null, 'Arsenal - Man Utd'));
+    assert.ok(finds('Manchester United', 'Manchester City', null, null, 'Манчестер Сити — Манчестер Юнайтед'));
+  });
+
+  for (const title of ['Arsenal vs Manchester City', 'Арсенал — Манчестер Сити',
+    'Football | Man City v Arsenal', 'Manchester City / Arsenal', 'Manchester City: Arsenal']) {
+    test('находит ' + title, () => assert.ok(finds('Manchester City', 'Arsenal', null, null, title)));
+  }
+
+  test('различает явно названные английские кубки и лиги', () => {
+    const f = { home: 'Millwall', away: 'Wolves', competition: 'English Championship', start: KICKOFF };
+    const programmes = [
+      ...slot('Millwall - Wolves | Кубок Англии', 0, 'cup'),
+      ...slot('English League Cup. Wolves - Millwall', 0, 'league-cup'),
+      ...slot('Футбол. Millwall - Wolves. Английский Чемпионшип', 0, 'league'),
+      ...slot('Millwall - Wolves', 0, 'unknown'),
+    ];
+    const found = link.fromEpg(programmes, f, { home: [f.home], away: [f.away] });
+    assert.deepStrictEqual(found.map((e) => e.channelId), ['league', 'unknown']);
+  });
 });
 
 describe('не ловит чужое', () => {
