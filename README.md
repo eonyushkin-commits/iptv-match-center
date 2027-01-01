@@ -14,7 +14,7 @@
 VLC отметка исчезает. При возобновлении воспроизведения она возвращается.
 
 Гербы клубов загружаются через jsDelivr из
-[football-logos](https://github.com/luukhopman/football-logos) по мере прокрутки
+[JoseArroyave/football-logos](https://github.com/JoseArroyave/football-logos) по мере прокрутки
 и хранятся только в памяти. Если герба нет или сеть недоступна, рядом
 с названием команды остаются её инициалы.
 
