@@ -85,7 +85,7 @@ async function run(config,progress=()=>{}){
   const epgUrl=config.epgUrl||feed
   teams.ensureFile()
   progress('Загружаю матчи и телеканалы с LiveOnSat…')
-  const {fixtures,stationsByCountry,warning}=await guide.schedule(6,config.disabledCompetitions)
+  const {fixtures,stationsByCountry,warning}=await guide.schedule(6,config.disabledCompetitions,progress)
   if(!fixtures.length&&!warning) return save(fixtures,[],{epgSkipped:true})
   const aliases=teams.load(), saved=read('links')
   const stage=await match({

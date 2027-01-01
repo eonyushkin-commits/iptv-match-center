@@ -92,8 +92,8 @@ exports.settingsGroups=(disabled=[])=>{
   if(other.length) result['Другие турниры']=other.sort((x,y)=>x.localeCompare(y,'en'))
   return result
 }
-async function request(url){
-  const response=await fetch(url,{signal:AbortSignal.timeout(25000)})
+async function request(url,timeout=25000){
+  const response=await fetch(url,{signal:AbortSignal.timeout(timeout)})
   if(!response.ok) throw Error('HTTP '+response.status)
   return parse(await response.text())
 }
@@ -113,7 +113,8 @@ function valid(row){
   return Number.isFinite(row?.start)&&['id','competition','home','away'].every(k=>typeof row[k]==='string')
     &&Array.isArray(row.stations)&&row.stations.every(x=>typeof x?.name==='string'&&typeof x.country==='string')
 }
-async function guide(at,end){
+const timedOut=e=>e?.name==='TimeoutError'||e?.cause?.code==='UND_ERR_CONNECT_TIMEOUT'
+async function guide(at,end,progress){
   const path=file('stations')
   const saved=db.readJson(path,null), source='LiveOnSat', v=3
   const good=saved?.source===source&&saved.v===v&&Number.isFinite(saved.at)&&saved.at<=at
@@ -122,12 +123,20 @@ async function guide(at,end){
   if(age<ttl) return {rows:saved.rows}
   let rows
   const from=at-span
+  const url=exports.scheduleUrl(from,end+18000000)
+  const canReuse=age<day&&saved.rows.some(r=>r.start>from)
   try{
-    rows=await request(exports.scheduleUrl(from,end+18000000))
+    try{rows=await request(url)}
+    catch(e){
+      if(canReuse||!timedOut(e)) throw e
+      progress('LiveOnSat не ответил вовремя. Повторно загружаю расписание…')
+      rows=await request(url,45000)
+    }
     if(!rows.some(r=>r.start>from&&r.start<=end+ttl+day)) throw Error('нет матчей в запрошенном периоде')
   }catch(e){
-    if(age<day&&saved.rows.some(r=>r.start>from))
+    if(canReuse)
       return {rows:saved.rows,warning:'LiveOnSat недоступен, расписание из кэша'}
+    if(timedOut(e)) throw Error('LiveOnSat не ответил вовремя после двух попыток. Проверьте, открывается ли liveonsat.com в браузере.')
     throw Error('LiveOnSat: '+e.message)
   }
   try{
@@ -136,10 +145,10 @@ async function guide(at,end){
   }catch{return {rows,warning:'Не удалось сохранить расписание ТВ'}}
   return {rows}
 }
-exports.schedule=async(daysForward,disabledCompetitions=[])=>{
+exports.schedule=async(daysForward,disabledCompetitions=[],progress=()=>{})=>{
   const now=Date.now(), end=now+daysForward*day
   const omit=new Set(disabledCompetitions), stationsByCountry=new Map(), fixtures=[]
-  const all=await Promise.all([guide(now,end),...categories.map(c=>refresh(c,now))])
+  const all=await Promise.all([guide(now,end,progress),...categories.map(c=>refresh(c,now))])
   for(const list of all.slice(1)) for(const name of list.names) omit.add(name)
   for(const {start,id,home,away,competition,stations} of all[0].rows){
     if(start>end||start<=now-span||omit.has(competition)) continue

@@ -224,21 +224,24 @@ function renderFilters() {
 }
 
 let renderedAt = 0;
+let syncFailed = false;
 function render() {
   renderedAt = Date.now();
   renderFilters();
   const list = el('list');
   list.replaceChildren();
 
-  if (!guide || !guide.events.length) {
+  const all = guide?.events.filter((e) => endOf(e) > renderedAt) ?? [];
+  if (!all.length) {
     const p = document.createElement('p');
     p.className = 'empty';
-    p.textContent = guide ? 'Матчей с трансляциями не нашлось.' : 'Сетки пока нет — нажмите «Обновить».';
+    if (syncing) p.textContent = 'Загружаю расписание…';
+    else if (syncFailed) p.textContent = 'Нет актуального расписания. Попробуйте обновить позже.';
+    else p.textContent = guide ? 'Матчей с трансляциями не нашлось.' : 'Сетки пока нет — нажмите «Обновить».';
     list.append(p);
     return;
   }
 
-  const all = guide.events.filter((e) => endOf(e) > renderedAt);
   const live = all.filter((e) => e.start <= renderedAt);
   const upcoming = all.filter((e) => e.start > renderedAt);
   if (filter !== 'upcoming' && live.length) list.append(section('Сейчас в эфире', live, true));
@@ -268,15 +271,18 @@ async function doFullSync() {
   const list = el('list');
   const scrollTop = list.scrollTop;
   btn.disabled = true;
+  if (!guide?.events.some((e) => endOf(e) > Date.now())) render();
   el('status').textContent = 'Синхронизация…';
 
   const res = await window.api.sync();
   btn.disabled = false;
   syncing = false;
+  syncFailed = !res.ok;
 
   if (!res.ok) {
     const saved = guide ? ` · Сетка от ${DAY.format(guide.generatedAt)}, ${TIME.format(guide.generatedAt)}` : '';
     el('status').textContent = `Не удалось обновить: ${res.error}${saved}`;
+    if (!guide?.events.some((e) => endOf(e) > Date.now())) render();
     return;
   }
   guide = res.guide;
