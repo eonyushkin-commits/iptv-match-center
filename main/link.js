@@ -40,13 +40,18 @@ function words(s){
   return list
 }
 const clubs=new Set('fc cf sc afc cfc fk ac sk club'.split(' '))
+// U-23 разбивается на «u» и «23». Ни возраст, ни отдельное число
+// не опознают клуб, но могут уточнять полное название.
+const qualifier=/^(?:\d+|u\d{0,2})$/
 const common=new Set(('united city town athletic albion wanderers rangers county rovers west '+
   'manchester sheffield bristol').split(' '))
 function prepare(names,rivals){
   const skip=new Set([...common,...rivals.flat()]), result=[]
   for(const [i,parts] of names.entries()){
-    const full=parts.filter(t=>!clubs.has(t)), keys=full.filter(t=>!skip.has(t))
-    if(full.length&&(keys.length||!i||full.length>1)) result.push({full,keys})
+    const full=parts.filter(t=>!clubs.has(t))
+    const name=full.filter(t=>!qualifier.test(t))
+    const keys=name.filter(t=>!skip.has(t))
+    if(name.length&&(keys.length||!i||full.length>1)) result.push({full,keys})
   }
   return result
 }
