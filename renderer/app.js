@@ -423,7 +423,10 @@ window.api.onProgress(({ text }) => { el('status').textContent = text; });
 
 /* ---------------- обновление ---------------- */
 
-function renderUpdate({ currentVersion, status, version, percent, message }) {
+const updateButtons = document.querySelectorAll('button[data-update]');
+let dismissedUpdate;
+
+function renderUpdate({ currentVersion, status, version, percent, message, retry }) {
   document.title = 'IPTV Матч-центр ' + currentVersion;
   el('appVersion').textContent = 'Версия ' + currentVersion;
   el('updateNotes').textContent = version ? 'Что нового в ' + version : 'Что нового';
@@ -432,20 +435,22 @@ function renderUpdate({ currentVersion, status, version, percent, message }) {
     disabled: 'В режиме разработки обновления отключены',
     checking: 'Проверяем обновления…',
     current: 'Установлена последняя версия',
-    downloading: 'Скачиваем ' + version + (percent == null ? '…' : ' · ' + percent + '%'),
-    ready: 'Версия ' + version + ' готова к установке',
+    available: 'Доступна версия ' + version,
+    downloading: 'Загружаем ' + version + (percent == null ? '…' : ' · ' + percent + '%'),
+    ready: 'Версия ' + version + ' загружена. При установке приложение перезапустится и прервёт трансляцию.',
     installing: 'Устанавливаем ' + version + '…',
     error: message,
   }[status];
   el('updateStatus').textContent = text;
-  el('checkUpdate').hidden = !['idle', 'current', 'error'].includes(status);
+  const action = { idle: 'check', current: 'check', available: 'download', ready: 'install', error: retry }[status];
+  for (const button of updateButtons) button.hidden = button.dataset.update !== action;
 
   const banner = el('updateBanner');
-  banner.hidden = !['downloading', 'ready', 'installing', 'error'].includes(status);
+  banner.dataset.key = version + ':' + status;
+  banner.hidden = dismissedUpdate === banner.dataset.key ||
+    !['available', 'downloading', 'ready', 'installing', 'error'].includes(status);
   banner.dataset.status = status;
   el('updateBannerText').textContent = text;
-  el('updateInstall').hidden = status !== 'ready';
-  el('updateRetry').hidden = status !== 'error';
   const bar = el('updateProgress');
   bar.hidden = status !== 'downloading';
   if (percent == null) bar.removeAttribute('value');
@@ -462,9 +467,22 @@ window.api.getUpdate().then((state) => {
   if (!receivedUpdate) renderUpdate(state);
 });
 
-el('checkUpdate').addEventListener('click', () => window.api.checkUpdate());
-el('updateRetry').addEventListener('click', () => window.api.checkUpdate());
-el('updateInstall').addEventListener('click', () => window.api.installUpdate());
+for (const button of updateButtons) {
+  button.addEventListener('click', (event) => {
+    // При попадании в кэш кнопка установки может появиться уже ко второму клику.
+    if (event.detail > 1) return;
+    dismissedUpdate = undefined;
+    const action = button.dataset.update;
+    if (action === 'check') window.api.checkUpdate();
+    if (action === 'download') window.api.downloadUpdate();
+    if (action === 'install') window.api.installUpdate();
+  });
+}
+el('updateDismiss').addEventListener('click', () => {
+  const banner = el('updateBanner');
+  dismissedUpdate = banner.dataset.key;
+  banner.hidden = true;
+});
 el('updateNotes').addEventListener('click', () => window.api.openReleaseNotes());
 
 /* ---------------- настройки ---------------- */

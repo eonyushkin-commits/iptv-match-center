@@ -349,6 +349,15 @@ html, body {
 
 .update-banner[data-status="error"] { border-color: var(--live); background: var(--panel); }
 .update-info { flex: 1; }
+#updateDismiss {
+  border: 0;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 20px;
+  cursor: pointer;
+}
+#updateDismiss:hover { color: var(--ink); }
 #updateProgress { display: block; width: 100%; height: 6px; margin-top: 5px; accent-color: var(--ok); }
 
 /* ---------------- диалог настроек ---------------- */
@@ -435,7 +444,7 @@ dialog h2 {
 #updateNotes { border: 0; background: none; padding: 2px 0; color: var(--epg); font: inherit; cursor: pointer; }
 #updateNotes:hover { text-decoration: underline; }
 #updateStatus { color: var(--dim); }
-#checkUpdate { flex: none; padding: 5px 8px; }
+.update-row [data-update] { flex: none; padding: 5px 8px; }
 
 .dialog-error {
   margin: 0 0 10px;

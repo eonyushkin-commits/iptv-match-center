@@ -28,8 +28,11 @@
         <span id="updateBannerText" role="status"></span>
         <progress id="updateProgress" aria-label="Загрузка обновления" max="100" hidden></progress>
       </div>
-      <button id="updateInstall" class="btn ghost" type="button" hidden>Перезапустить</button>
-      <button id="updateRetry" class="btn ghost" type="button" hidden>Повторить</button>
+      <button data-update="download" class="btn" type="button" hidden>Загрузить</button>
+      <button data-update="install" class="btn" type="button" hidden>Установить</button>
+      <button data-update="check" class="btn ghost" type="button" hidden>Повторить</button>
+      <button id="updateDismiss" type="button" aria-label="Скрыть уведомление об обновлении"
+              title="Скрыть. Обновление останется в настройках">×</button>
     </div>
 
     <nav class="filters" id="filters" aria-label="Фильтр">
@@ -89,7 +92,9 @@
       </div>
       <div class="update-row">
         <span id="updateStatus" role="status"></span>
-        <button id="checkUpdate" class="btn ghost" type="button">Проверить обновления</button>
+        <button data-update="check" class="btn ghost" type="button" hidden>Проверить обновления</button>
+        <button data-update="download" class="btn" type="button" hidden>Загрузить</button>
+        <button data-update="install" class="btn" type="button" hidden>Установить</button>
       </div>
     </div>
 
