@@ -68,6 +68,32 @@ describe('находит настоящие трансляции', () => {
   }
 });
 
+describe('числа и возрастные категории в названиях команд', () => {
+  test('Novara — Juventus U-23: «повара» и дата не добавляют к матчу BOX Gurman', () => {
+    const programmes = [
+      ...slot('Serie C. Novara - Juventus U23', 0, 'Sky Sport 254'),
+      ...slot('Выездные повара, 23-февраля', 20, 'BOX Gurman'),
+    ];
+    const candidates = new Map();
+    const found = match('Novara', 'Juventus U-23', null, null, programmes, candidates);
+    assert.deepStrictEqual(found.map(p => p.channelId), ['Sky Sport 254']);
+    assert.strictEqual(candidates.size, 0);
+  });
+
+  test('возраст без названия клуба не подтверждает соперника', () => {
+    for (const suffix of ['U-23', 'U23', 'U 21']) {
+      const title = 'Novara - Milan ' + suffix;
+      assert.ok(!finds('Novara', 'Juventus ' + suffix, null, null, title), title);
+    }
+    assert.ok(finds('Novara', 'Juventus U-23', null, null, 'Футбол. Новара — Ювентус'));
+  });
+
+  test('номер тура не заменяет клуб с числом в названии', () => {
+    assert.ok(!finds('1. FC Köln', 'Werder Bremen', null, null, '1. Spieltag. Mainz - Werder Bremen'));
+    assert.ok(finds('1. FC Köln', 'Werder Bremen', null, null, 'Köln - Werder Bremen'));
+  });
+});
+
 describe('одно время начала у нескольких матчей', () => {
   test('каждая пара получает только свой канал, даже когда совпадают City, Athletic, United и Town', () => {
     const pairs = [
