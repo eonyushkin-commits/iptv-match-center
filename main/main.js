@@ -242,6 +242,7 @@ ipcMain.handle('settings:save', async (_e, { playlistPath, epgUrl, vlcPath, disa
 
 ipcMain.handle('update:get', () => updates.get());
 ipcMain.handle('update:check', () => updates.check());
+ipcMain.handle('update:download', () => updates.download());
 ipcMain.handle('update:install', () => updates.install());
 ipcMain.handle('update:notes', () => {
   const { version, currentVersion } = updates.get();

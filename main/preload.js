@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
   getUpdate: () => ipcRenderer.invoke('update:get'),
   onUpdate: (cb) => ipcRenderer.on('update:state', (_e, payload) => cb(payload)),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
   openReleaseNotes: () => ipcRenderer.invoke('update:notes'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
 });
